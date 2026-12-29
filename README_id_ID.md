@@ -19,6 +19,9 @@ Proyek ini adalah saudara dari [flow-cpusched-mi4ag](https://github.com/galpt/fl
 > [!NOTE]
 > Patch ini diuji pada **dua kartu grafis** di satu laptop, yaitu GeForce RTX 3050 Laptop GPU dan AMD Radeon 680M. Hal-hal yang diuji dijelaskan di [Verifikasi](#verifikasi).
 
+> [!WARNING]
+> Hindari men-suspend komputer selama flow berada di penjadwal GPU milik Linux. Dalam satu-satunya pengujian, sebuah laptop macet ketika di-suspend saat program-program menggambar di chip AMD-nya, dan harus dimatikan secara paksa. Belum diketahui apakah penyebabnya adalah flow atau driver `amdgpu`. `sudo ./flow-gpusched.sh uninstall drm` dan penyalaan ulang mengembalikan penjadwal asli.
+
 > [!IMPORTANT]
 > Hindari memperbarui driver NVIDIA setelah flow dipasang di dalamnya. Pembaruan mengganti driver yang sudah di-patch dengan driver aslinya. Lihat [Pembaruan driver](#pembaruan-driver).
 
@@ -235,11 +238,14 @@ Penjadwal GPU milik Linux juga diuji di mesin virtual dengan kartu grafis tiruan
 
 Skrip diuji di dalam container dengan Arch Linux, Fedora 44, Ubuntu 24.04, dan Ubuntu 26.04. Di sana, kedua bagian dibangun dan dipasang dengan flow lalu dicopot lagi sejauh distribusi itu didukung, dan semua berkas sama seperti semula sesudahnya. Pembangunan yang gagal, pemasangan yang terputus, pembaruan driver, dan kernel baru juga dicoba, meskipun tidak di setiap distribusi. Hasil pembangunan di sana tidak dijalankan pada kartu grafis.
 
-Suspend dengan flow di penjadwal GPU milik Linux, hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan CUDA, dan driver selain `amdgpu` belum diuji.
+Suspend dengan flow di penjadwal GPU milik Linux gagal. Laptop tidak bangun kembali ketika program-program dengan 4, 12, dan 100 ms per gambar menggambar di chip AMD. Suspend yang sama belum diuji dengan penjadwal bawaan, sehingga penyebabnya belum diketahui.
+
+Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan CUDA, dan driver selain `amdgpu` belum diuji.
 
 ## Keterbatasan
 
 - Patch ini baru dipakai dengan dua kartu grafis.
+- Komputer dengan flow di penjadwal GPU milik Linux bisa macet ketika di-suspend.
 - Flow tidak bisa memendekkan satu langkah gambar yang tidak diinterupsi oleh kartu grafis. Pada penjadwal GPU milik Linux, langkah itu adalah satu pekerjaan utuh. Karena itu, di samping program yang berat, gambar dari program ringan tetap bisa terlambat.
 - Pada kartu NVIDIA, program yang memiliki lebih dari satu detik pekerjaan yang menunggu ketika komputer di-suspend bisa dimatikan sesudahnya.
 - Pada kartu NVIDIA, program yang mengizinkan interupsi untuk dirinya sendiri, tanpa memilih gilirannya, bisa mendapat pengaturan itu dua kali. Dalam pengujian dengan program yang memilih keduanya, versi sebelumnya membuat program semacam itu macet ketika ditutup.
