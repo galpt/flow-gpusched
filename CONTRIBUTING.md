@@ -55,6 +55,8 @@ If a computer does not start properly with flow, the kernel option `gpu_sched.sc
 
 A security problem should not be reported in a public issue, but by email to <galpt@v.recipes>.
 
+An issue without activity for 30 days is closed automatically. A comment from its author opens it again, so nothing is lost if an answer takes longer.
+
 ## Requesting support
 
 The form for [support requests](https://github.com/galpt/flow-gpusched/issues/new?template=support-request.yml) asks for everything that is needed. One issue should be about one version, distribution, or graphics card.

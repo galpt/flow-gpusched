@@ -1,0 +1,48 @@
+name: Close inactive issues
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: close-inactive-issues
+
+jobs:
+  close:
+    if: github.repository == 'galpt/flow-gpusched'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DAYS: 30
+    steps:
+      # GitHub sets the time of the last update anew when an issue is opened, reopened,
+      # commented on, edited, or labelled, so the days are always counted from there.
+      - name: Close issues without activity
+        run: |
+          set -euo pipefail
+          CUTOFF=$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          export CUTOFF
+          issues=$(gh api --paginate "repos/$GH_REPO/issues?state=open&sort=updated&direction=asc&per_page=100" \
+            --jq '.[] | select(.pull_request == null and .updated_at < env.CUTOFF) | "\(.number) \(.user.login)"')
+          [[ -n $issues ]] || { echo "No open issue has been inactive for $DAYS days."; exit 0; }
+
+          failed=0
+          while read -r number author; do
+            message="Hello @$author, this issue was closed automatically, because there was no activity in it for $DAYS days.
+
+          If the problem has not been solved, please write a comment here, and the issue is reopened automatically. It helps to add what has changed since, such as the versions of flow, the driver, and the kernel. You can also [open a new issue](https://github.com/$GH_REPO/issues/new/choose) instead."
+            # The message is a new activity, so it must not be there if the issue stays open.
+            if gh issue close "$number" --reason "not planned" && gh issue comment "$number" --body "$message"; then
+              echo "Closed #$number."
+            else
+              echo "::error::Issue #$number could not be closed with a message."
+              failed=1
+            fi
+          done <<< "$issues"
+          exit "$failed"

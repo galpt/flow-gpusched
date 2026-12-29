@@ -1,0 +1,33 @@
+name: Reopen issues
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  # Authors cannot reopen an issue themselves if somebody else closed it.
+  reopen:
+    if: >-
+      github.repository == 'galpt/flow-gpusched' &&
+      github.event.issue.state == 'closed' &&
+      !github.event.issue.pull_request &&
+      github.event.comment.user.id == github.event.issue.user.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - name: Reopen the issue if it was closed for inactivity
+        run: |
+          set -euo pipefail
+          closed_by=$(gh api "repos/$GH_REPO/issues/$NUMBER" --jq 'select(.state == "closed") | .closed_by.login')
+          if [[ $closed_by == "github-actions[bot]" ]]; then
+            gh issue reopen "$NUMBER"
+          else
+            echo "Issue #$NUMBER was not closed for inactivity, so it stays as it is."
+          fi
