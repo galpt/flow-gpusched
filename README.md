@@ -20,7 +20,7 @@ The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-
 > The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
 > [!WARNING]
-> Avoid suspending the computer while flow is in the GPU scheduler of Linux. In the only test, a laptop froze when it was suspended while programs drew on its AMD chip, and had to be forced off. It is not known yet whether flow or the driver `amdgpu` caused this. `sudo ./flow-gpusched.sh uninstall drm` and a restart bring the original scheduler back.
+> Close games and other programs that draw a lot before suspending a computer with an AMD graphics card. A laptop froze when it was suspended while such programs drew on its AMD chip, and had to be forced off. This also happened with the default scheduling policy. With only the desktop open, the laptop slept and woke up normally with flow.
 
 > [!IMPORTANT]
 > Avoid updating the NVIDIA driver once flow is installed in it. An update replaces the patched driver with the original one. See [Driver updates](#driver-updates).
@@ -238,14 +238,14 @@ The GPU scheduler of Linux was also tested in virtual machines with a simulated 
 
 The script was tested in containers with Arch Linux, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. What was built there was not started on a graphics card.
 
-A suspend with flow in the GPU scheduler of Linux failed. The laptop did not wake up from it while programs of 4, 12, and 100 ms per picture drew on the AMD chip. The same suspend has not been tested with the default scheduler yet, so the cause is not known.
+With flow in the GPU scheduler of Linux, the laptop slept and woke up normally once with only the desktop open, and the waits were the same afterwards. It did not wake up from a suspend while programs of 4, 12, and 100 ms per picture drew on the AMD chip. The same happened with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`, so the decisions of flow are not the cause. The scheduler without the patch has not been tested in this way.
 
 Hibernation, computers with several NVIDIA cards, programs that compute with CUDA, and other drivers than `amdgpu` have not been tested.
 
 ## Limitations
 
 - The patches have only been used with two graphics cards.
-- A computer with flow in the GPU scheduler of Linux can freeze when it is suspended.
+- A computer can freeze when it is suspended while programs draw a lot on an AMD graphics card. Flow does not prevent this.
 - Flow cannot shorten a step of a picture that the card does not interrupt. With the GPU scheduler of Linux, that is a whole job. Next to heavy programs, pictures of a light program can therefore still be late.
 - On an NVIDIA card, a program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.
 - On an NVIDIA card, a program that allows interruptions for itself, without choosing its turns, can get the setting twice. In tests with programs that chose both, an earlier version made such programs hang when they were closed.
