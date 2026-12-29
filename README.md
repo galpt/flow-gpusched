@@ -14,8 +14,6 @@ By default, programs get the graphics card in turns or in the order in which the
 
 Programs are scored by how latency-critical they are. A program that draws briefly and often, such as a desktop, a video player, or a light game, gets its turn sooner than one that keeps the card busy.
 
-The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag) and [flow-cpusched-reno5f](https://github.com/galpt/flow-cpusched-reno5f), which bring the same logic to the CPU scheduler of a router and a phone.
-
 > [!NOTE]
 > The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
@@ -252,6 +250,8 @@ Hibernation, computers with several NVIDIA cards, programs that compute with CUD
 ## See also
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), the CPU scheduler that flow comes from
+- [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag), flow as the CPU scheduler of a router
+- [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f), flow for the CPU and the graphics chip of a phone
 - [NVIDIA Linux open GPU kernel module source](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - [DRM GPU scheduler](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler) in the documentation of Linux
 

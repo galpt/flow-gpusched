@@ -14,8 +14,6 @@
 
 每个程序都会按其延迟关键程度得到一个评分。绘制时间短而频繁的程序，例如桌面、视频播放器或轻量游戏，会比让显卡持续繁忙的程序更快轮到。
 
-本项目是 [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag) 和 [flow-cpusched-reno5f](https://github.com/galpt/flow-cpusched-reno5f) 的姊妹项目，这两个项目把同样的逻辑带到了一台路由器和一部手机的 CPU 调度器中。
-
 > [!NOTE]
 > 这些补丁在一台笔记本电脑的**两块显卡**上测试过，即 GeForce RTX 3050 Laptop GPU 和 AMD Radeon 680M。测试内容见[验证](#验证)。
 
@@ -252,6 +250,8 @@ Linux 的 GPU 调度器带有 flow 5.3.19-r2 时，在每幅画面分别为 4、
 ## 参见
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19)，flow 所源自的 CPU 调度器
+- [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag)，将 flow 用作一台路由器的 CPU 调度器
+- [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f)，将 flow 用于一部手机的 CPU 和图形芯片
 - [NVIDIA Linux 开源 GPU 内核模块源代码](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - Linux 文档中的 [DRM GPU 调度器](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler)
 

@@ -14,8 +14,6 @@ Secara bawaan, program mendapat kartu grafis secara bergiliran atau sesuai uruta
 
 Setiap program diberi skor menurut seberapa kritis latensinya. Program yang menggambar sebentar dan sering, misalnya desktop, pemutar video, atau game ringan, mendapat gilirannya lebih cepat daripada program yang membuat kartu grafis terus sibuk.
 
-Proyek ini adalah saudara dari [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag) dan [flow-cpusched-reno5f](https://github.com/galpt/flow-cpusched-reno5f), yang membawa logika yang sama ke penjadwal CPU sebuah router dan sebuah ponsel.
-
 > [!NOTE]
 > Patch ini diuji pada **dua kartu grafis** di satu laptop, yaitu GeForce RTX 3050 Laptop GPU dan AMD Radeon 680M. Hal-hal yang diuji dijelaskan di [Verifikasi](#verifikasi).
 
@@ -252,6 +250,8 @@ Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan
 ## Lihat juga
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), penjadwal CPU asal flow
+- [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag), flow sebagai penjadwal CPU sebuah router
+- [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f), flow untuk CPU dan chip grafis sebuah ponsel
 - [Kode sumber modul kernel GPU NVIDIA yang terbuka untuk Linux](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - [Penjadwal GPU DRM](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler) di dokumentasi Linux
 
