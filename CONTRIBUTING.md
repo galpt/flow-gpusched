@@ -4,9 +4,10 @@ Thank you for your interest in this project. The most useful contributions at th
 
 | Contribution | Accepted |
 |---|---|
-| Reports of problems | Yes, as a [blank issue](https://github.com/galpt/flow-gpusched/issues/new) |
-| Requests to support a driver version, a kernel version, a distribution, or a graphics card | Yes, as a [support request](https://github.com/galpt/flow-gpusched/issues/new/choose) |
-| Results from a computer on which flow works | Yes, as a [blank issue](https://github.com/galpt/flow-gpusched/issues/new) |
+| Reports of problems | Yes, as a [problem report](https://github.com/galpt/flow-gpusched/issues/new?template=problem-report.yml) |
+| Requests to support a driver version, a kernel version, a distribution, or a graphics card | Yes, as a [support request](https://github.com/galpt/flow-gpusched/issues/new?template=support-request.yml) |
+| Results from a computer on which flow works | Yes, as a [test result](https://github.com/galpt/flow-gpusched/issues/new?template=test-result.yml) |
+| Ideas and questions | Yes, as an [idea or question](https://github.com/galpt/flow-gpusched/issues/new?template=idea.yml) |
 | Pull requests | Not from the public at the moment |
 
 ## Contents
@@ -32,9 +33,10 @@ The licenses allow everyone to change the project in a fork, and to share the re
 
 Before opening an issue, please check whether the problem is already described in the [limitations](README.md#limitations), or in an [existing issue](https://github.com/galpt/flow-gpusched/issues?q=is%3Aissue).
 
-A report should contain:
+The form for [problem reports](https://github.com/galpt/flow-gpusched/issues/new?template=problem-report.yml) asks for everything that is needed to reproduce the problem:
 
 - What happened, what was expected instead, and the steps that lead to it
+- When it happened, how often it does, and what changed on the computer before
 - The output of `./flow-gpusched.sh status`
 - The distribution, the version of the kernel, and the graphics card
 - Whether the problem also occurs without flow, which can be [turned off](README.md#turning-flow-off) without removing it
@@ -55,7 +57,7 @@ A security problem should not be reported in a public issue, but by email to <ga
 
 ## Requesting support
 
-The form for [support requests](https://github.com/galpt/flow-gpusched/issues/new/choose) asks for everything that is needed. One issue should be about one version, distribution, or graphics card.
+The form for [support requests](https://github.com/galpt/flow-gpusched/issues/new?template=support-request.yml) asks for everything that is needed. One issue should be about one version, distribution, or graphics card.
 
 A request is not a promise that the support will be added. Some graphics cards and distributions can only be supported with the help of somebody who has them, and is willing to test.
 

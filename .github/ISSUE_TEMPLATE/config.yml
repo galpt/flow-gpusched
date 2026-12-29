@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Known limitations
+    url: https://github.com/galpt/flow-gpusched#limitations
+    about: Please check whether the problem is already described here.
+  - name: Security problem
+    url: https://github.com/galpt/flow-gpusched/blob/main/CONTRIBUTING.md#reporting-a-problem
+    about: Please do not report it in a public issue. The contributing guide has the address for it.

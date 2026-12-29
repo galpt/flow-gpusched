@@ -1,0 +1,140 @@
+name: Problem report
+description: Report a freeze, an error, a failed installation, or a program that got slower
+title: "Problem: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe one problem per issue, from a computer that you can use for further tests. An issue without the information below may be closed, as the problem cannot be reproduced without it.
+
+        If the computer does not start properly, the kernel option `gpu_sched.sched_policy=1` in the boot menu selects the default scheduler for a single start.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem is it?
+      options:
+        - The computer freezes, or does not start
+        - The computer does not wake up from a suspend
+        - A program crashes, hangs, or shows wrong pictures
+        - A program or the desktop is slower, or less smooth
+        - The installation, an update, or the uninstallation fails
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which graphics card is affected?
+      description: On a computer with two graphics cards, this is the one that draws the affected program.
+      options:
+        - NVIDIA
+        - AMD
+        - Both
+        - Another one
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect instead?
+      description: Please include the exact text of error messages. For a slow program, please give figures, such as pictures per second with and without flow.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can the problem be reproduced?
+      description: Every step from the start of the computer to the problem, with the names and versions of the programs that were open, and their settings if they matter.
+      placeholder: |
+        1. Start the computer, and log in to KDE Plasma.
+        2. Start the game ... version ... in full screen, with ...
+        3. Play a video in Firefox on the second monitor.
+        4. After about five minutes, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen with these steps?
+      options:
+        - Every time
+        - Often, but not every time
+        - Rarely
+        - It happened once, and I tried again
+        - It happened once, and I have not tried again
+    validations:
+      required: true
+  - type: textarea
+    id: since
+    attributes:
+      label: When did it happen, and since when does it occur?
+      description: The date and time of the last occurrence, to find it in the messages of the kernel, and what changed on the computer before the first one, such as an update of the kernel, the driver, or flow.
+      placeholder: "Last on 30 December at 14:05. It started after the update to Linux 7.4.1."
+    validations:
+      required: true
+  - type: dropdown
+    id: without
+    attributes:
+      label: Does it also happen without flow?
+      description: "[Turning flow off](https://github.com/galpt/flow-gpusched#turning-flow-off) describes how to test this without removing flow. This is the most helpful test of all."
+      options:
+        - No, only with flow
+        - Yes, also with flow turned off
+        - Yes, also after uninstalling flow
+        - I could not test it, for the reason that I give below
+        - It is about the installation, an update, or the uninstallation
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ./flow-gpusched.sh status
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: Information about the computer
+      description: |
+        The output of these commands:
+        ```sh
+        grep PRETTY_NAME /etc/os-release
+        uname -r
+        lspci -nn | grep -Ei 'vga|3d|display'
+        echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP
+        ```
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Messages of the kernel
+      description: |
+        Please attach the whole output as a file, by dragging it into this field. The first command is for a problem since the last start, and the second one for a problem before it, such as a freeze:
+        ```sh
+        sudo journalctl -k -b > kernel.txt
+        sudo journalctl -k -b -1 > kernel.txt
+        ```
+        For a failed installation, please add everything that the script printed. Serial numbers and network addresses should be removed first.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: For example the model of the computer, the monitors with their resolution and refresh rate, changed settings of the driver or the kernel, overclocking, or what you have already tried.
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I looked for the problem in the [limitations](https://github.com/galpt/flow-gpusched#limitations) and the [existing issues](https://github.com/galpt/flow-gpusched/issues?q=is%3Aissue).
+          required: true
+        - label: This problem happened on a computer that I can use, and the outputs are real.
+          required: true
+        - label: I followed the rules for the [use of large language models](https://github.com/galpt/flow-gpusched/blob/main/CONTRIBUTING.md#use-of-large-language-models), and marked any text that one created.
+          required: true

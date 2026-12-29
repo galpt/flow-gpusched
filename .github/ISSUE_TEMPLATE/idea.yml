@@ -1,0 +1,27 @@
+name: Idea or question
+description: Suggest a change, or ask something that the README does not answer
+title: "Idea: "
+body:
+  - type: textarea
+    id: subject
+    attributes:
+      label: What is your idea or question?
+      description: For an idea, please describe the problem that it would solve, and who would benefit from it.
+    validations:
+      required: true
+  - type: textarea
+    id: known
+    attributes:
+      label: What have you found out so far?
+      description: For example other ways to solve the problem, measurements, or the parts of the README that you read.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I looked for an answer in the [README](https://github.com/galpt/flow-gpusched#readme) and the [existing issues](https://github.com/galpt/flow-gpusched/issues?q=is%3Aissue).
+          required: true
+        - label: I followed the rules for the [use of large language models](https://github.com/galpt/flow-gpusched/blob/main/CONTRIBUTING.md#use-of-large-language-models), and marked any text that one created.
+          required: true

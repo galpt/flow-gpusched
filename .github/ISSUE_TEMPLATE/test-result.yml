@@ -1,0 +1,53 @@
+name: Test result
+description: Tell that flow works on your computer, and how well
+title: "Result: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The patches have only been used with two graphics cards so far, so results from other computers are welcome. If something does not work, please use the problem report instead.
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ./flow-gpusched.sh status
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: Information about the computer
+      description: |
+        The output of these commands:
+        ```sh
+        grep PRETTY_NAME /etc/os-release
+        uname -r
+        lspci -nn | grep -Ei 'vga|3d|display'
+        echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP
+        ```
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: tested
+    attributes:
+      label: What did you test, and for how long?
+      description: The programs with their settings, and whether you tried a suspend and an uninstallation as well.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What was the result?
+      description: Figures with and without flow are the most helpful, with the way in which they were measured. An impression is welcome too, if it is described as one.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I did these tests on a computer that I can use, and the results are real.
+          required: true
+        - label: I followed the rules for the [use of large language models](https://github.com/galpt/flow-gpusched/blob/main/CONTRIBUTING.md#use-of-large-language-models), and marked any text that one created.
+          required: true

@@ -46,3 +46,12 @@ body:
     attributes:
       label: Output of ./flow-gpusched.sh status
       render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before sending
+      options:
+        - label: I looked for the request in the [existing issues](https://github.com/galpt/flow-gpusched/issues?q=is%3Aissue).
+          required: true
+        - label: I followed the rules for the [use of large language models](https://github.com/galpt/flow-gpusched/blob/main/CONTRIBUTING.md#use-of-large-language-models), and marked any text that one created.
+          required: true
