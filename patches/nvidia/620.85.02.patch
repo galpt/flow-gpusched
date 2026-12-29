@@ -1,0 +1,1929 @@
+diff --git a/kernel-open/common/inc/nv.h b/kernel-open/common/inc/nv.h
+index f29a34b..f7c4d5f 100644
+--- a/kernel-open/common/inc/nv.h
++++ b/kernel-open/common/inc/nv.h
+@@ -865,6 +865,9 @@ typedef enum {
+ ** where we hide our nv_state_t * ...
+ */
+ #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
++/* The version of scx_flow that flow follows, and the release of flow-gpusched */
++#define NV_FLOW_VERSION "5.3.19-r1"
++
+ #define NV_GET_NV_STATE(pGpu) \
+     (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)
+ 
+@@ -1211,6 +1214,8 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
+ NV_STATUS  NV_API_CALL  rm_power_management      (nvidia_stack_t *, nv_state_t *, nv_pm_action_t);
+ NV_STATUS  NV_API_CALL  rm_stop_user_channels    (nvidia_stack_t *, nv_state_t *);
+ NV_STATUS  NV_API_CALL  rm_restart_user_channels (nvidia_stack_t *, nv_state_t *);
++const char* NV_API_CALL rm_get_flow_version      (void);
++NvBool     NV_API_CALL  rm_is_flow_enabled       (nvidia_stack_t *);
+ NV_STATUS  NV_API_CALL  rm_save_low_res_mode     (nvidia_stack_t *, nv_state_t *);
+ char*      NV_API_CALL  rm_get_gpu_uuid          (nvidia_stack_t *, nv_state_t *);
+ const NvU8* NV_API_CALL rm_get_gpu_uuid_raw      (nvidia_stack_t *, nv_state_t *);
+diff --git a/kernel-open/nvidia/nv-procfs.c b/kernel-open/nvidia/nv-procfs.c
+index c73180b..0fdcbc6 100644
+--- a/kernel-open/nvidia/nv-procfs.c
++++ b/kernel-open/nvidia/nv-procfs.c
+@@ -243,6 +243,27 @@ nv_procfs_read_version(
+ 
+ NV_DEFINE_SINGLE_NVRM_PROCFS_FILE(version);
+ 
++static int
++nv_procfs_read_flow(
++    struct seq_file *s,
++    void *v
++)
++{
++    nvidia_stack_t *sp = NULL;
++
++    if (nv_kmem_cache_alloc_stack(&sp) != 0)
++        return -ENOMEM;
++
++    seq_printf(s, "flow-gpusched %s: %s\n", rm_get_flow_version(),
++               rm_is_flow_enabled(sp) ? "on" : "off");
++
++    nv_kmem_cache_free_stack(sp);
++
++    return 0;
++}
++
++NV_DEFINE_SINGLE_NVRM_PROCFS_FILE(flow);
++
+ static void
+ nv_procfs_close_file(
+     nv_procfs_private_t *nvpp
+@@ -1423,6 +1444,10 @@ int nv_procfs_init(void)
+     if (!entry)
+         goto failed;
+ 
++    entry = NV_CREATE_PROC_FILE("flow", proc_nvidia, flow, NULL);
++    if (!entry)
++        goto failed;
++
+     proc_nvidia_gpus = NV_CREATE_PROC_DIR("gpus", proc_nvidia);
+     if (!proc_nvidia_gpus)
+         goto failed;
+diff --git a/kernel-open/nvidia/nv.c b/kernel-open/nvidia/nv.c
+index 4a65676..5181b8b 100644
+--- a/kernel-open/nvidia/nv.c
++++ b/kernel-open/nvidia/nv.c
+@@ -119,7 +119,9 @@
+ 
+ #define TEGRA264_STRAP_NV_FUSE_CTRL_OPT_GPU 1U
+ 
+-MODULE_LICENSE("Dual MIT/GPL");
++// flow, which is linked into this module, is under GPL-2.0-only.
++MODULE_LICENSE("GPL");
++MODULE_INFO(flow_gpusched, NV_FLOW_VERSION);
+ 
+ MODULE_INFO(supported, "external");
+ MODULE_VERSION(NV_VERSION_STRING);
+diff --git a/src/nvidia/arch/nvalloc/unix/include/nv.h b/src/nvidia/arch/nvalloc/unix/include/nv.h
+index 75a5d3f..4a0beda 100644
+--- a/src/nvidia/arch/nvalloc/unix/include/nv.h
++++ b/src/nvidia/arch/nvalloc/unix/include/nv.h
+@@ -865,6 +865,9 @@ typedef enum {
+ ** where we hide our nv_state_t * ...
+ */
+ #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
++/* The version of scx_flow that flow follows, and the release of flow-gpusched */
++#define NV_FLOW_VERSION "5.3.19-r1"
++
+ #define NV_GET_NV_STATE(pGpu) \
+     (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)
+ 
+@@ -1209,6 +1212,8 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
+ NV_STATUS  NV_API_CALL  rm_power_management      (nvidia_stack_t *, nv_state_t *, nv_pm_action_t);
+ NV_STATUS  NV_API_CALL  rm_stop_user_channels    (nvidia_stack_t *, nv_state_t *);
+ NV_STATUS  NV_API_CALL  rm_restart_user_channels (nvidia_stack_t *, nv_state_t *);
++const char* NV_API_CALL rm_get_flow_version      (void);
++NvBool     NV_API_CALL  rm_is_flow_enabled       (nvidia_stack_t *);
+ NV_STATUS  NV_API_CALL  rm_save_low_res_mode     (nvidia_stack_t *, nv_state_t *);
+ char*      NV_API_CALL  rm_get_gpu_uuid          (nvidia_stack_t *, nv_state_t *);
+ const NvU8* NV_API_CALL rm_get_gpu_uuid_raw      (nvidia_stack_t *, nv_state_t *);
+diff --git a/src/nvidia/arch/nvalloc/unix/src/osapi.c b/src/nvidia/arch/nvalloc/unix/src/osapi.c
+index 51c3f09..9c19dc2 100644
+--- a/src/nvidia/arch/nvalloc/unix/src/osapi.c
++++ b/src/nvidia/arch/nvalloc/unix/src/osapi.c
+@@ -88,6 +88,7 @@
+ #include <virtualization/hypervisor/hypervisor.h>
+ 
+ #include "gpu/bus/kern_bus.h"
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
+ 
+ //
+ // If timer callback comes when PM resume is in progress, then it can't be
+@@ -2342,6 +2343,8 @@ NV_STATUS NV_API_CALL rm_stop_user_channels(
+     pRmApi = RmUnixRmApiPrologue(pNv, &threadState, RM_LOCK_MODULES_FIFO);
+     if (pRmApi != NULL)
+     {
++        kgrflowFinishWork(NV_GET_NV_PRIV_PGPU(pNv));
++
+         params.bDisable = NV_TRUE;
+         rmStatus = pRmApi->Control(pRmApi, pNv->rmapi.hClient,
+                                    pNv->rmapi.hSubDevice,
+@@ -5130,6 +5133,23 @@ NvU64 rm_get_uefi_console_size(
+     return fbSize;
+ }
+ 
++const char *NV_API_CALL rm_get_flow_version(void)
++{
++    return NV_FLOW_VERSION;
++}
++
++NvBool NV_API_CALL rm_is_flow_enabled(nvidia_stack_t *sp)
++{
++    void   *fp;
++    NvBool  bEnabled;
++
++    NV_ENTER_RM_RUNTIME(sp,fp);
++    bEnabled = kgrflowIsEnabled(NULL);
++    NV_EXIT_RM_RUNTIME(sp,fp);
++
++    return bEnabled;
++}
++
+ NvBool NV_API_CALL rm_disable_iomap_wc(void)
+ {
+     OBJSYS *pSys = SYS_GET_INSTANCE();
+diff --git a/src/nvidia/exports_link_command.txt b/src/nvidia/exports_link_command.txt
+index 99560ca..9197d8f 100644
+--- a/src/nvidia/exports_link_command.txt
++++ b/src/nvidia/exports_link_command.txt
+@@ -28,6 +28,8 @@
+ --undefined=rm_pmu_perfmon_get_load
+ --undefined=rm_power_management
+ --undefined=rm_stop_user_channels
++--undefined=rm_get_flow_version
++--undefined=rm_is_flow_enabled
+ --undefined=rm_restart_user_channels
+ --undefined=rm_read_registry_dword
+ --undefined=rm_run_rc_callback
+diff --git a/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h b/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h
+index 14e1889..1b9a35e 100644
+--- a/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h
++++ b/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h
+@@ -1,3 +1,14 @@
++#pragma once
+ 
+ #include "g_fecs_event_list_nvoc.h"
+ 
++struct KGRAPHICS_FLOW;
++
++//! The scheduler of the GPU, or NULL if flow is off
++struct KGRAPHICS_FLOW *fecsGetFlow(OBJGPU *pGpu);
++
++//! Log context switches for the scheduler, along with those who trace them.
++NV_STATUS fecsStartFlow(OBJGPU *pGpu);
++void fecsStopFlow(OBJGPU *pGpu);
++
++void fecsTimerResume(OBJGPU *pGpu);
+diff --git a/src/nvidia/inc/kernel/gpu/gr/flow_calc.h b/src/nvidia/inc/kernel/gpu/gr/flow_calc.h
+new file mode 100644
+index 0000000..35c95e8
+--- /dev/null
++++ b/src/nvidia/inc/kernel/gpu/gr/flow_calc.h
+@@ -0,0 +1,210 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#pragma once
++
++/*!
++ * @file   flow_calc.h
++ * @brief  The formulas of flow, a CPU scheduler, as far as they apply to a GPU.
++ *
++ * They tell how a channel group is scored, what its run time costs, when it is
++ * due and how long its time slice is. Each gives the same result as the default
++ * mode of scx_flow 5.3.19 does for a task of default weight that no other task
++ * wakes up. They work on FLOW_STATE and plain values only.
++ *
++ * They are derived from scx_flow, https://github.com/galpt/scx_flow_new, which
++ * is under the GNU General Public License, version 2 only.
++ */
++
++#include "nvtypes.h"
++#include "nvmisc.h"
++
++#define FLOW_NS_PER_US          1000ULL
++#define FLOW_NS_PER_MS          1000000ULL
++#define FLOW_NS_PER_SEC         1000000000ULL
++
++#define FLOW_SLICE_MIN_NS       (500 * FLOW_NS_PER_US)
++#define FLOW_SLICE_MAX_NS       (5 * FLOW_NS_PER_MS)
++#define FLOW_SLICE_BOOST_NS     (20 * FLOW_NS_PER_MS)
++
++//! What the slices of the groups that share the engine add up to
++#define FLOW_BUDGET_NS          (10 * FLOW_NS_PER_MS)
++
++//! How far the virtual time of a group may trail or lead the clock
++#define FLOW_VTIME_LAG_NS       FLOW_SLICE_MAX_NS
++
++//! Burst length beyond which the deadline offset stops growing
++#define FLOW_BURST_MAX_NS       (500 * FLOW_NS_PER_MS)
++
++//! Burst length from which a group no longer counts as running briefly
++#define FLOW_RUNTIME_MAX_NS     (100 * FLOW_BUDGET_NS)
++
++//! Highest event rate that counts in a score, one per 10 us
++#define FLOW_RATE_MAX_HZ        100000U
++
++#define FLOW_PERIOD_NS          (10 * FLOW_NS_PER_MS)
++
++#define FLOW_WEIGHT             100U
++
++//! A group that runs in shorter bursts and sleeps at least this often
++#define FLOW_SLEEPER_BURST_NS   FLOW_SLICE_MAX_NS
++#define FLOW_SLEEPER_HZ         20
++
++typedef struct
++{
++    NvU64 burst;        //!< run time since the last wakeup
++    NvU64 burstAvg;
++    NvU64 vtime;
++    NvU64 sleepClk;     //!< when it last fell asleep
++    NvU32 sleepHz;
++    NvU32 latCri;       //!< latency criticality, never zero
++} FLOW_STATE;
++
++//! Binary logarithm, rounded down, and zero for zero
++static NV_INLINE NvU32 flowLog2(NvU64 v)
++{
++    NvU32 log = 0;
++
++    while (v >>= 1)
++        log++;
++    return log;
++}
++
++//! Moving average with a gain of 1/8. A zero sample changes nothing.
++static NV_INLINE NvU64 flowAverage(NvU64 old, NvU64 sample)
++{
++    if (sample == 0)
++        return old;
++    if (old == 0)
++        return sample;
++    return old - (old >> 3) + (sample >> 3);
++}
++
++//! How often per second something happens that takes the interval, not zero
++static NV_INLINE NvU32 flowRate(NvU64 interval)
++{
++    return (interval > FLOW_NS_PER_SEC) ? 0 : (NvU32)(FLOW_NS_PER_SEC / interval);
++}
++
++//! The burst since the last wakeup is complete, as the group sleeps now.
++static NV_INLINE void flowEndBurst(FLOW_STATE *pFlow, NvU64 now)
++{
++    pFlow->burstAvg = flowAverage(pFlow->burstAvg, pFlow->burst);
++
++    if ((pFlow->sleepClk != 0) && (now > pFlow->sleepClk))
++    {
++        NvU32 rate = flowRate(now - pFlow->sleepClk);
++
++        pFlow->sleepHz = (pFlow->sleepHz != 0) ?
++            pFlow->sleepHz - (pFlow->sleepHz >> 3) + (rate >> 3) : rate;
++    }
++    pFlow->sleepClk = now;
++}
++
++//! The average burst, or what the group already ran if that is longer
++static NV_INLINE NvU64 flowExpectedBurst(const FLOW_STATE *pFlow)
++{
++    return NV_MAX(pFlow->burstAvg, pFlow->burst);
++}
++
++/*!
++ * The group ran, which continues its burst. A burst that fits in a boosted
++ * slice is charged as it is. Beyond that, the charge grows by one multiple each
++ * time the burst roughly doubles, so a group that never sleeps loses ground to
++ * those that do.
++ */
++static NV_INLINE void flowChargeRun(FLOW_STATE *pFlow, NvU64 ran)
++{
++    pFlow->burst += ran;
++    pFlow->vtime += ran * (1 + flowLog2(pFlow->burst / FLOW_SLICE_BOOST_NS + 1));
++}
++
++/*!
++ * A burst that outlasts a boosted slice does not move the virtual clock, so it
++ * cannot drag the clock away from the groups that run in short bursts.
++ */
++static NV_INLINE NvBool flowIsLongBurst(NvU64 burst)
++{
++    return burst >= FLOW_SLICE_BOOST_NS;
++}
++
++//! The group computes for long, so it leaves the engine to others.
++static NV_INLINE NvBool flowComputesLong(const FLOW_STATE *pFlow)
++{
++    return flowIsLongBurst(flowExpectedBurst(pFlow));
++}
++
++//! The group runs in short bursts and sleeps often.
++static NV_INLINE NvBool flowIsShortSleeper(const FLOW_STATE *pFlow)
++{
++    return (pFlow->burstAvg < FLOW_SLEEPER_BURST_NS) &&
++           (pFlow->sleepHz >= FLOW_SLEEPER_HZ);
++}
++
++/*!
++ * Keep a virtual time near the clock. The lower bound caps the credit of a
++ * group that slept, the upper one how far a group that computes falls behind.
++ */
++static NV_INLINE NvU64 flowClampVtime(NvU64 vtime, NvU64 clock)
++{
++    if ((NvS64)(vtime - (clock - FLOW_VTIME_LAG_NS)) < 0)
++        return clock - FLOW_VTIME_LAG_NS;
++    if ((NvS64)(vtime - (clock + FLOW_VTIME_LAG_NS)) > 0)
++        return clock + FLOW_VTIME_LAG_NS;
++    return vtime;
++}
++
++/*!
++ * Score a group: high if it sleeps often and runs briefly. Each factor goes
++ * through a logarithm so that none dominates.
++ */
++static NV_INLINE NvU32 flowCalcLatCri(const FLOW_STATE *pFlow)
++{
++    NvU64 burst  = flowExpectedBurst(pFlow);
++    NvU32 sleeps = pFlow->sleepHz;
++    NvU32 brief  = 1;
++    NvU32 score;
++
++    // A group that ran for T without sleeping sleeps at most 1/T times.
++    if (pFlow->burst != 0)
++        sleeps = NV_MIN(sleeps, flowRate(pFlow->burst));
++    sleeps = NV_MIN(sleeps, FLOW_RATE_MAX_HZ) + 1;
++
++    if (burst < FLOW_RUNTIME_MAX_NS)
++        brief += (NvU32)((FLOW_RUNTIME_MAX_NS - burst) / FLOW_SLICE_MIN_NS);
++
++    score = flowLog2(sleeps) + flowLog2(brief * FLOW_WEIGHT);
++    return score * score;
++}
++
++/*!
++ * The score that makes a group urgent: halfway down from the highest score of
++ * recent periods to the average one
++ */
++static NV_INLINE NvU32 flowUrgentBar(NvU32 avg, NvU32 max)
++{
++    return (max > avg) ? max - ((max - avg) >> 1) : max;
++}
++
++//! The bar is zero until the first period with a sample is over.
++static NV_INLINE NvBool flowReachesBar(NvU32 latCri, NvU32 bar)
++{
++    return (bar != 0) && (latCri >= bar);
++}
++
++//! How far past its virtual time a group is due
++static NV_INLINE NvU32 flowDeadlineOffset(const FLOW_STATE *pFlow)
++{
++    return (NvU32)(FLOW_SLICE_MAX_NS + NV_MIN(pFlow->burst, FLOW_BURST_MAX_NS)) /
++           pFlow->latCri;
++}
++
++//! The budget, split evenly over a group and the others that wait
++static NV_INLINE NvU32 flowBudgetSlice(NvU32 waiting)
++{
++    if (waiting >= FLOW_BUDGET_NS / FLOW_SLICE_MIN_NS)
++        return FLOW_SLICE_MIN_NS;
++    return (NvU32)NV_MIN(FLOW_BUDGET_NS / (waiting + 1), FLOW_SLICE_MAX_NS);
++}
+diff --git a/src/nvidia/inc/kernel/gpu/gr/flow_policy.h b/src/nvidia/inc/kernel/gpu/gr/flow_policy.h
+new file mode 100644
+index 0000000..6eb8671
+--- /dev/null
++++ b/src/nvidia/inc/kernel/gpu/gr/flow_policy.h
+@@ -0,0 +1,108 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#pragma once
++
++/*!
++ * @file   flow_policy.h
++ * @brief  Decides how the channel groups that share a graphics engine take
++ *         turns, after flow, a CPU scheduler.
++ *
++ * A group is to the engine what a task is to a CPU. It wakes up when it runs
++ * after it had no work, and sleeps once it runs out of work. How long it runs in
++ * between is its burst.
++ *
++ * The firmware picks the next group itself, in rounds. What can be chosen is how
++ * long a group may run per turn, and whether it is in every round or takes turns
++ * with the others of the low level. So a group gets
++ *
++ *  - every round and the whole budget if it is latency critical and only needs
++ *    the engine briefly, which makes it urgent,
++ *  - the low level and the shortest slice if another one is urgent, or if it
++ *    computes for long and another one does not, and
++ *  - every round and an even part of the budget otherwise, or the time to finish
++ *    if that takes longer but still fits in the budget.
++ *
++ * This code knows nothing of the driver. The caller reports what the engine did,
++ * applies the choices, and serializes all calls for a scheduler.
++ */
++
++#include "kernel/gpu/gr/flow_calc.h"
++
++typedef struct FLOW_ENTITY FLOW_ENTITY;
++
++//! How a group takes turns
++typedef struct
++{
++    NvU64  slice;       //!< in ns
++    NvBool bLowLevel;
++} FLOW_TURN;
++
++/*!
++ * One channel group. The turn in force belongs to the caller, the other fields
++ * to flow_policy.c.
++ */
++struct FLOW_ENTITY
++{
++    FLOW_ENTITY *pNext;
++    FLOW_STATE   flow;
++    FLOW_TURN    turn;
++    NvU64        started;       //!< when its last run started
++    NvU64        stopped;       //!< when its last run stopped, zero if none did
++    NvBool       bQueued;       //!< has work, as far as known
++    NvBool       bUrgent;
++    NvBool       bSlowToStop;   //!< kept the engine from others for long
++};
++
++typedef struct
++{
++    FLOW_ENTITY *pEntities;
++    FLOW_ENTITY *pRunning;
++    NvU64        clock;         //!< virtual time that the entities are held to
++    NvU32        active;        //!< entities that ran lately
++    NvBool       bUrgent;       //!< whether one of them is urgent
++    NvBool       bBrief;        //!< whether one of them does not compute for long
++
++    //! Latency criticality of the entities that woke up lately
++    struct
++    {
++        NvU64 start;
++        NvU32 sum;
++        NvU32 count;
++        NvU32 top;
++        NvU32 avg;
++        NvU32 max;
++        NvU32 bar;
++    } scores;
++} FLOW_SCHED;
++
++//! How a run ended. The times are those of the engine, in ns.
++typedef struct
++{
++    NvU64  asked;       //!< when the engine was asked to switch, zero if unknown
++    NvU64  stopped;
++    NvBool bCut;        //!< was interrupted in the middle of its work
++} FLOW_STOP;
++
++//! The entity has to be zeroed but for the turn in force.
++void flowAddEntity(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity);
++
++//! Removing an entity that is not in the scheduler does nothing.
++void flowRemoveEntity(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity);
++
++//! The engine starts to run the entity, or one that is not known if it is NULL.
++void flowStartRun(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity, NvU64 now);
++
++//! The engine stopped running what it last started.
++void flowStopRun(FLOW_SCHED *pSched, const FLOW_STOP *pStop);
++
++//! Events were lost, so it is unknown what the engine is running.
++void flowLoseTrack(FLOW_SCHED *pSched);
++
++//! Judge all entities anew. To be called about once per FLOW_PERIOD_NS.
++void flowJudge(FLOW_SCHED *pSched, NvU64 now);
++
++//! The turn that the entity should get. It only changes for those that compete.
++FLOW_TURN flowChooseTurn(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity, NvU64 now);
+diff --git a/src/nvidia/inc/kernel/gpu/gr/kernel_graphics_flow.h b/src/nvidia/inc/kernel/gpu/gr/kernel_graphics_flow.h
+new file mode 100644
+index 0000000..c8224bb
+--- /dev/null
++++ b/src/nvidia/inc/kernel/gpu/gr/kernel_graphics_flow.h
+@@ -0,0 +1,71 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#pragma once
++
++/*!
++ * @file   kernel_graphics_flow.h
++ * @brief  Lets flow schedule the channel groups of programs on the graphics
++ *         engine.
++ *
++ * The run times come from the context switch log, see fecs_event_list.c, and the
++ * choices of flow_policy.c go to the firmware through the calls that a program
++ * can make for its own channel groups.
++ *
++ * All functions need the lock of the GPU, except for kgrflowIsEnabled(),
++ * creating and destroying the scheduler, and kgrflowFinishWork(). The scheduler
++ * may be NULL everywhere, which means that flow is off.
++ */
++
++#include "core/core.h"
++#include "kernel/gpu/fifo/kernel_channel_group.h"
++#include "kernel/gpu/gr/flow_policy.h"
++
++typedef struct KGRAPHICS_FLOW KGRAPHICS_FLOW;
++
++//! A switch of the engine from one channel group to another
++typedef struct
++{
++    const KernelChannelGroup *pOld;     //!< NULL if unknown or none
++    const KernelChannelGroup *pNew;     //!< NULL if unknown or none
++    FLOW_STOP                 stop;     //!< how the old one stopped
++    NvU64                     started;  //!< when the new one started, zero if unknown
++    NvBool                    bLost;    //!< the log misses switches before this one
++} KGRAPHICS_FLOW_SWITCH;
++
++//! Whether the settings of the driver allow flow. No GPU means those for all GPUs.
++NvBool kgrflowIsEnabled(OBJGPU *pGpu);
++
++//! Returns NULL if flow is turned off or there is not enough memory.
++KGRAPHICS_FLOW *kgrflowCreate(OBJGPU *pGpu);
++void kgrflowDestroy(KGRAPHICS_FLOW *pFlow);
++
++NvBool kgrflowHasGroups(const KGRAPHICS_FLOW *pFlow);
++
++/*!
++ * Schedule a channel group that a program created. Groups that flow cannot
++ * schedule stay as they are, which is not an error.
++ */
++void kgrflowAddGroup(OBJGPU *pGpu, KernelChannelGroupApi *pKernelChannelGroupApi);
++
++//! To be called before the group is destroyed, whether or not it was added
++void kgrflowRemoveGroup(OBJGPU *pGpu, const KernelChannelGroup *pKernelChannelGroup);
++
++//! The program chose how this group takes turns, so flow leaves that alone.
++void kgrflowKeepTurn(OBJGPU *pGpu, const KernelChannelGroup *pKernelChannelGroup);
++
++//! Take a switch into account. Switches have to come in the order of time.
++void kgrflowNoteSwitch(KGRAPHICS_FLOW *pFlow, const KGRAPHICS_FLOW_SWITCH *pSwitch);
++
++//! Choose anew how the groups take turns and tell the firmware what changed.
++void kgrflowUpdate(OBJGPU *pGpu, KGRAPHICS_FLOW *pFlow);
++
++/*!
++ * Wait until the groups that may be interrupted in the middle of a draw are done
++ * with their work, for a second at most. A group that sleeps in the middle of a
++ * draw along with the GPU cannot go on afterwards. To be called with the API lock
++ * but without that of the GPU, once programs cannot submit more work.
++ */
++void kgrflowFinishWork(OBJGPU *pGpu);
+diff --git a/src/nvidia/interface/nvrm_registry.h b/src/nvidia/interface/nvrm_registry.h
+index eb6baaf..ca5c220 100644
+--- a/src/nvidia/interface/nvrm_registry.h
++++ b/src/nvidia/interface/nvrm_registry.h
+@@ -1615,6 +1615,16 @@
+ #define NV_REG_STR_RM_CTXSW_LOG_ENABLE_INTR_APC               0x00000003
+ #define NV_REG_STR_RM_CTXSW_LOG_DEFAULT                       NV_REG_STR_RM_CTXSW_LOG_DISABLE
+ 
++//
++// Type: DWORD
++// Encoding:
++// 1 - Schedule the channel groups on the graphics engine with flow (default)
++// 0 - Leave them to the firmware
++//
++#define NV_REG_STR_RM_FLOW_SCHED                              "RMFlowSched"
++#define NV_REG_STR_RM_FLOW_SCHED_DISABLE                      0x00000000
++#define NV_REG_STR_RM_FLOW_SCHED_ENABLE                       0x00000001
++
+ // Type DWORD: Indicates if enabling video event tracing
+ //
+ // 0    - Disables Video event trace usage (default)
+diff --git a/src/nvidia/src/kernel/gpu/fifo/kernel_channel.c b/src/nvidia/src/kernel/gpu/fifo/kernel_channel.c
+index a23b031..8e7edef 100644
+--- a/src/nvidia/src/kernel/gpu/fifo/kernel_channel.c
++++ b/src/nvidia/src/kernel/gpu/fifo/kernel_channel.c
+@@ -34,6 +34,7 @@
+ #include "kernel/gpu/fifo/kernel_ctxshare.h"
+ #include "kernel/gpu/fifo/kernel_channel_group.h"
+ #include "kernel/gpu/gr/kernel_graphics.h"
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
+ #include "kernel/gpu/mem_mgr/context_dma.h"
+ #include "kernel/gpu/mem_mgr/heap.h"
+ #include "gpu/mem_mgr/phys_mem_allocator/phys_mem_allocator.h"
+@@ -3274,6 +3275,8 @@ kchannelCtrlCmdSetInterleaveLevel_IMPL
+     }
+ 
+     status = kchangrpSetInterleaveLevel(pGpu, pKernelChannel->pKernelChannelGroupApi->pKernelChannelGroup, pParams->channelInterleaveLevel);
++    if (status == NV_OK)
++        kgrflowKeepTurn(pGpu, pKernelChannel->pKernelChannelGroupApi->pKernelChannelGroup);
+ 
+     return status;
+ }
+diff --git a/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c b/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c
+index 5fc631c..7fa8a6f 100644
+--- a/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c
++++ b/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c
+@@ -24,6 +24,7 @@
+ 
+ #include "kernel/gpu/fifo/kernel_channel_group.h"
+ #include "kernel/gpu/fifo/kernel_fifo.h"
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
+ #include "platform/sli/sli.h"
+ #include "containers/eheap_old.h"
+ 
+@@ -418,6 +419,8 @@ kchangrpDestroy_IMPL
+     if (pKernelChannelGroup == NULL)
+         return NV_OK;
+ 
++    kgrflowRemoveGroup(pGpu, pKernelChannelGroup);
++
+     // There should be no channels in this group
+     NV_ASSERT(pKernelChannelGroup->chanCount == 0);
+ 
+diff --git a/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c b/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c
+index 7bd616a..879cdad 100644
+--- a/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c
++++ b/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c
+@@ -28,6 +28,7 @@
+ #include "kernel/gpu/fifo/kernel_fifo.h"
+ #include "kernel/gpu/mem_mgr/mem_mgr.h"
+ #include "kernel/gpu/gr/kernel_graphics.h"
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
+ #include "kernel/gpu/falcon/kernel_falcon.h"
+ #include "kernel/gpu/rc/kernel_rc.h"
+ #include "platform/sli/sli.h"
+@@ -551,6 +552,9 @@ kchangrpapiConstruct_IMPL
+         goto failed;
+     }
+ 
++    if (pCallContext->secInfo.privLevel < RS_PRIV_LEVEL_KERNEL)
++        kgrflowAddGroup(pGpu, pKernelChannelGroupApi);
++
+ failed:
+     if (rmStatus != NV_OK)
+     {
+@@ -1354,6 +1358,7 @@ kchangrpapiCtrlCmdSetTimeslice_IMPL
+         if (status == NV_OK)
+         {
+             pKernelChannelGroup->timesliceUs = pParams->timesliceUs;
++            kgrflowKeepTurn(pGpu, pKernelChannelGroup);
+         }
+ 
+         return status;
+@@ -1430,6 +1435,8 @@ kchangrpapiCtrlCmdSetInterleaveLevel_IMPL
+     }
+ 
+     status = kchangrpSetInterleaveLevel(pGpu, pKernelChannelGroup, pParams->tsgInterleaveLevel);
++    if (status == NV_OK)
++        kgrflowKeepTurn(pGpu, pKernelChannelGroup);
+ 
+     return status;
+ }
+diff --git a/src/nvidia/src/kernel/gpu/gr/fecs_event_list.c b/src/nvidia/src/kernel/gpu/gr/fecs_event_list.c
+index 0755fa3..29f0371 100644
+--- a/src/nvidia/src/kernel/gpu/gr/fecs_event_list.c
++++ b/src/nvidia/src/kernel/gpu/gr/fecs_event_list.c
+@@ -37,6 +37,7 @@
+ #include "kernel/core/locks.h"
+ #include "kernel/os/os.h"
+ #include "kernel/gpu/gr/fecs_event_list.h"
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
+ #include "kernel/gpu/mig_mgr/gpu_instance_subscription.h"
+ #include "kernel/gpu/mig_mgr/kernel_mig_manager.h"
+ #include "kernel/gpu/bus/kern_bus.h"
+@@ -114,6 +115,9 @@ struct KGRMGR_FECS_GLOBAL_TRACE_INFO
+ 
+     // Number of consumer clients
+     NvS16 fecsCtxswLogConsumerCount;
++
++    // Scheduler that takes the run times from the log, NULL if it is off
++    KGRAPHICS_FLOW *pFlow;
+ };
+ 
+ /*!
+@@ -184,6 +188,74 @@ fecsExtractTagAndTimestamp
+     return NV_OK;
+ }
+ 
++//
++// Tell the scheduler which channel group the engine left for which other one,
++// and when.
++//
++static void
++_fecsReportSwitch
++(
++    OBJGPU              *pGpu,
++    KernelGraphics      *pKernelGraphics,
++    KGRAPHICS_FLOW      *pFlow,
++    const KernelChannel *pOld,
++    const KernelChannel *pNew,
++    const NvU64         *pTimestamps,
++    NvBool               bLost
++)
++{
++    KGRAPHICS_FLOW_SWITCH report = {0};
++    NvU64                 saved  = 0;
++    NvU32                 i;
++
++    report.pOld  = (pOld != NULL) ? pOld->pKernelChannelGroupApi->pKernelChannelGroup : NULL;
++    report.pNew  = (pNew != NULL) ? pNew->pKernelChannelGroupApi->pKernelChannelGroup : NULL;
++    report.bLost = bLost;
++
++    for (i = 0; i < NV_FECS_TRACE_MAX_TIMESTAMPS; i++)
++    {
++        NvU64 timestamp;
++        NvU8  tag;
++
++        if (fecsExtractTagAndTimestamp(pGpu, pKernelGraphics, pTimestamps[i],
++                                       &timestamp, &tag) != NV_OK)
++            return;
++
++        switch (tag)
++        {
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_CTXSW_REQ_BY_HOST:
++                report.stop.asked = timestamp;
++                break;
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_FE_ACK_GFXP:
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_FE_ACK_CTAP:
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_FE_ACK_CILP:
++                report.stop.bCut = NV_TRUE;
++                report.stop.stopped = timestamp;
++                break;
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_FE_ACK:
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_FE_ACK_WFI:
++                report.stop.stopped = timestamp;
++                break;
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_SAVE_END:
++                saved = timestamp;
++                break;
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_CONTEXT_START:
++                report.started = timestamp;
++                break;
++            case NV_EVENT_BUFFER_FECS_CTXSWTAG_ENGINE_RESET:
++                report.bLost = NV_TRUE;
++                break;
++            default:
++                break;
++        }
++    }
++
++    if (report.stop.stopped == 0)
++        report.stop.stopped = saved;
++
++    kgrflowNoteSwitch(pFlow, &report);
++}
++
+ //
+ // The function formats the information from the FECS Buffer into a format
+ // suitable for EventBuffer, and then checks to see whether the subscriber
+@@ -289,6 +361,10 @@ formatAndNotifyFecsRecord
+         pFecsTraceInfo->fecsLastSeqno = pRecord->seqno;
+     }
+ 
++    _fecsReportSwitch(pGpu, pKernelGraphics, pFecsGlobalTraceInfo->pFlow,
++                      pKernelChannel, pKernelChannelNew, pRecord->ts,
++                      notifRecord.dropCount != 0);
++
+     for (timestampId = 0; timestampId < NV_FECS_TRACE_MAX_TIMESTAMPS; timestampId++)
+     {
+         NV_ASSERT_OK_OR_ELSE(status,
+@@ -732,6 +808,7 @@ fecsGlobalLoggingInit
+     *ppFecsGlobalTraceInfo = pFecsGlobalTraceInfo;
+ 
+     pFecsGlobalTraceInfo->fecsTimerInterval = NV_FECS_TRACE_CALLBACK_TIME_NS;
++    pFecsGlobalTraceInfo->pFlow = kgrflowCreate(pGpu);
+ 
+     return NV_OK;
+ }
+@@ -748,6 +825,9 @@ fecsGlobalLoggingTeardown
+     NV_ASSERT_OR_RETURN_VOID(pFecsGlobalTraceInfo != NULL);
+ 
+     multimapDestroy(&pFecsGlobalTraceInfo->fecsEventBufferBindingsUid);
++    kgrflowDestroy(pFecsGlobalTraceInfo->pFlow);
++    if (pFecsGlobalTraceInfo->pFecsTimerEvent != NULL)
++        tmrEventDestroy(GPU_GET_TIMER(pGpu), pFecsGlobalTraceInfo->pFecsTimerEvent);
+ 
+     portMemFree(pFecsGlobalTraceInfo);
+ }
+@@ -839,6 +919,7 @@ _fecsOsWorkItem
+     NV_ASSERT_OR_RETURN_VOID(pFecsGlobalTraceInfo != NULL);
+ 
+     nvEventBufferFecsCallback(pGpu, NULL);
++    kgrflowUpdate(pGpu, pFecsGlobalTraceInfo->pFlow);
+     _fecsClearCallbackScheduled(pFecsGlobalTraceInfo);
+ }
+ 
+@@ -855,12 +936,21 @@ _fecsTimerCallback
+     KGRMGR_FECS_GLOBAL_TRACE_INFO *pFecsGlobalTraceInfo = kgrmgrGetFecsGlobalTraceInfo(pGpu, pKernelGraphicsManager);
+     NvU32 i;
+     NvU32 numIter = GPU_MAX_GRS;
++    NvU64 interval;
++    NvBool bChanged = NV_FALSE;
+ 
+     if (!IS_MIG_IN_USE(pGpu))
+         numIter = 1;
+ 
+     NV_ASSERT_OR_RETURN(pFecsGlobalTraceInfo != NULL, NV_ERR_INVALID_STATE);
+ 
++    //
++    // The timer expired while the GPU was going to sleep. It must not run until
++    // fecsTimerResume() starts it again.
++    //
++    if (!gpuIsGpuFullPower(pGpu))
++        return NV_OK;
++
+     // If any Kgraphics have events, schedule work item
+     for (i = 0; i < numIter; i++)
+     {
+@@ -869,7 +959,11 @@ _fecsTimerCallback
+         if (pKernelGraphics == NULL)
+             continue;
+ 
+-        if (fecsBufferChanged(pGpu, pKernelGraphics) && _fecsSignalCallbackScheduled(pFecsGlobalTraceInfo))
++        if (!fecsBufferChanged(pGpu, pKernelGraphics))
++            continue;
++
++        bChanged = NV_TRUE;
++        if (_fecsSignalCallbackScheduled(pFecsGlobalTraceInfo))
+         {
+             NV_CHECK_OK(status,
+                 LEVEL_ERROR,
+@@ -885,16 +979,21 @@ _fecsTimerCallback
+         }
+     }
+ 
++    // The scheduler decides once per period while groups compete for the engine.
++    interval = pFecsGlobalTraceInfo->fecsTimerInterval;
++    if (bChanged && kgrflowHasGroups(pFecsGlobalTraceInfo->pFlow))
++        interval = FLOW_PERIOD_NS;
++
+     // TMR_FLAG_RECUR does not work, so reschedule it here.
+     NV_CHECK_OK_OR_CAPTURE_FIRST_ERROR(status,
+                                        LEVEL_ERROR,
+-                                       tmrEventScheduleRel(pTmr, pTmrEvent, pFecsGlobalTraceInfo->fecsTimerInterval));
++                                       tmrEventScheduleRel(pTmr, pTmrEvent, interval));
+ 
+     return status;
+ }
+ 
+ static NV_STATUS
+-_fecsTimerCreate
++_fecsTimerStart
+ (
+     OBJGPU *pGpu
+ )
+@@ -908,8 +1007,11 @@ _fecsTimerCreate
+ 
+     NV_ASSERT_OR_RETURN(pFecsGlobalTraceInfo != NULL, NV_ERR_INVALID_STATE);
+ 
+-    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
+-        tmrEventCreate(pTmr, &pFecsGlobalTraceInfo->pFecsTimerEvent, _fecsTimerCallback, NULL, timerFlags));
++    if (pFecsGlobalTraceInfo->pFecsTimerEvent == NULL)
++    {
++        NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
++            tmrEventCreate(pTmr, &pFecsGlobalTraceInfo->pFecsTimerEvent, _fecsTimerCallback, NULL, timerFlags));
++    }
+ 
+     // This won't be a true 30Hz timer as the callbacks are scheduled from the time they're called
+     NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
+@@ -918,8 +1020,9 @@ _fecsTimerCreate
+     return NV_OK;
+ }
+ 
+-static void
+-_fecsTimerDestroy
++//! Start the timer again after the GPU slept, if it is in use.
++void
++fecsTimerResume
+ (
+     OBJGPU *pGpu
+ )
+@@ -929,15 +1032,37 @@ _fecsTimerDestroy
+ 
+     NV_ASSERT_OR_RETURN_VOID(pFecsGlobalTraceInfo != NULL);
+ 
+-    if (pFecsGlobalTraceInfo->pFecsTimerEvent != NULL)
++    if ((pFecsGlobalTraceInfo->pFecsTimerEvent != NULL) &&
++        (pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount > 0))
+     {
+-        OBJTMR *pTmr = GPU_GET_TIMER(pGpu);
++        NV_STATUS status;
+ 
+-        tmrEventDestroy(pTmr, pFecsGlobalTraceInfo->pFecsTimerEvent);
+-        pFecsGlobalTraceInfo->pFecsTimerEvent = NULL;
++        NV_CHECK_OK(status, LEVEL_ERROR,
++            tmrEventScheduleRel(GPU_GET_TIMER(pGpu),
++                                pFecsGlobalTraceInfo->pFecsTimerEvent,
++                                pFecsGlobalTraceInfo->fecsTimerInterval));
+     }
+ }
+ 
++//
++// Stop the timer but keep its event, because the work item of a timer that just
++// expired still refers to it.
++//
++static void
++_fecsTimerStop
++(
++    OBJGPU *pGpu
++)
++{
++    KernelGraphicsManager *pKernelGraphicsManager = GPU_GET_KERNEL_GRAPHICS_MANAGER(pGpu);
++    KGRMGR_FECS_GLOBAL_TRACE_INFO *pFecsGlobalTraceInfo = kgrmgrGetFecsGlobalTraceInfo(pGpu, pKernelGraphicsManager);
++
++    NV_ASSERT_OR_RETURN_VOID(pFecsGlobalTraceInfo != NULL);
++
++    if (pFecsGlobalTraceInfo->pFecsTimerEvent != NULL)
++        tmrEventCancel(GPU_GET_TIMER(pGpu), pFecsGlobalTraceInfo->pFecsTimerEvent);
++}
++
+ NV_STATUS
+ fecsHandleFecsLoggingError
+ (
+@@ -1356,7 +1481,7 @@ fecsAddBindpoint
+ 
+     if (!bFecsBindingActive && !bIntrDriven)
+     {
+-        NV_CHECK_OK_OR_GOTO(status, LEVEL_ERROR, _fecsTimerCreate(pGpu), done);
++        NV_CHECK_OK_OR_GOTO(status, LEVEL_ERROR, _fecsTimerStart(pGpu), done);
+     }
+ 
+ done:
+@@ -1365,12 +1490,44 @@ done:
+         if (gpuConsumerCount != pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount)
+             fecsRemoveBindpoint(pGpu, targetUser, pBind);
+ 
+-        _fecsTimerDestroy(pGpu);
++        // The other consumers still need the timer.
++        if (pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount == 0)
++            _fecsTimerStop(pGpu);
+     }
+ 
+     return status;
+ }
+ 
++//! Stop logging, as the last consumer is gone.
++static void
++_fecsStopLogging
++(
++    OBJGPU *pGpu
++)
++{
++    NvU8 numIterations = IS_MIG_IN_USE(pGpu) ? GPU_MAX_GRS : 1;
++    NvBool bIntrDriven = NV_FALSE;
++    NvU8 grIdx;
++
++    for (grIdx = 0; grIdx < numIterations; grIdx++)
++    {
++        KernelGraphics *pKernelGraphics = GPU_GET_KERNEL_GRAPHICS(pGpu, grIdx);
++        if (pKernelGraphics == NULL)
++            continue;
++
++        //
++        // Disable HW without unmapping buffer so that new event buffers still work properly
++        // HW enable will happen on bindpoint creation.
++        // Mapping only occurs on Graphics load/alloc, so unmapping should only occur when Graphics is destroyed.
++        //
++        fecsBufferDisableHw(pGpu, pKernelGraphics);
++        bIntrDriven |= kgraphicsIsIntrDrivenCtxswLoggingEnabled(pGpu, pKernelGraphics);
++    }
++
++    if (!bIntrDriven)
++        _fecsTimerStop(pGpu);
++}
++
+ void
+ fecsRemoveBindpoint
+ (
+@@ -1399,33 +1556,72 @@ fecsRemoveBindpoint
+             (NvU64)(NvUPtr)pEventBuffer);
+ 
+     if (pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount == 0)
+-    {
+-        NvBool bMIGInUse = IS_MIG_IN_USE(pGpu);
+-        NvU8 grIdx;
+-        NvBool bIntrDriven = NV_FALSE;
++        _fecsStopLogging(pGpu);
++}
+ 
+-        NvU8 numIterations = bMIGInUse ? GPU_MAX_GRS : 1;
+-        for (grIdx = 0; grIdx < numIterations; grIdx++)
+-        {
+-            KernelGraphics *pKernelGraphics = GPU_GET_KERNEL_GRAPHICS(pGpu, grIdx);
+-            if (pKernelGraphics == NULL)
+-                continue;
++KGRAPHICS_FLOW *
++fecsGetFlow
++(
++    OBJGPU *pGpu
++)
++{
++    KernelGraphicsManager *pKernelGraphicsManager = GPU_GET_KERNEL_GRAPHICS_MANAGER(pGpu);
++    KGRMGR_FECS_GLOBAL_TRACE_INFO *pFecsGlobalTraceInfo;
+ 
+-            //
+-            // Disable HW without unmapping buffer so that new event buffers still work properly
+-            // HW enable will happen on bindpoint creation.
+-            // Mapping only occurs on Graphics load/alloc, so unmapping should only occur when Graphics is destroyed.
+-            //
+-            fecsBufferDisableHw(pGpu, pKernelGraphics);
+-            bIntrDriven |= kgraphicsIsIntrDrivenCtxswLoggingEnabled(pGpu, pKernelGraphics);
++    if (pKernelGraphicsManager == NULL)
++        return NULL;
+ 
+-        }
++    pFecsGlobalTraceInfo = kgrmgrGetFecsGlobalTraceInfo(pGpu, pKernelGraphicsManager);
++    return (pFecsGlobalTraceInfo != NULL) ? pFecsGlobalTraceInfo->pFlow : NULL;
++}
++
++NV_STATUS
++fecsStartFlow
++(
++    OBJGPU *pGpu
++)
++{
++    KernelGraphicsManager *pKernelGraphicsManager = GPU_GET_KERNEL_GRAPHICS_MANAGER(pGpu);
++    KGRMGR_FECS_GLOBAL_TRACE_INFO *pFecsGlobalTraceInfo = kgrmgrGetFecsGlobalTraceInfo(pGpu, pKernelGraphicsManager);
++    KernelGraphics *pKernelGraphics = GPU_GET_KERNEL_GRAPHICS(pGpu, 0);
++
++    NV_ASSERT_OR_RETURN(pFecsGlobalTraceInfo != NULL, NV_ERR_INVALID_STATE);
++
++    // The scheduler takes its decisions in the work item of the timer.
++    if ((pKernelGraphics == NULL) ||
++        !kgraphicsIsCtxswLoggingSupported(pGpu, pKernelGraphics) ||
++        kgraphicsIsIntrDrivenCtxswLoggingEnabled(pGpu, pKernelGraphics))
++        return NV_ERR_NOT_SUPPORTED;
++
++    if (pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount == 0)
++    {
++        NV_STATUS status = _fecsTimerStart(pGpu);
+ 
+-        if (!bIntrDriven)
++        if (status != NV_OK)
+         {
+-            _fecsTimerDestroy(pGpu);
++            _fecsTimerStop(pGpu);
++            return status;
+         }
++        fecsBufferReset(pGpu, pKernelGraphics);
+     }
++    pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount++;
++
++    return NV_OK;
++}
++
++void
++fecsStopFlow
++(
++    OBJGPU *pGpu
++)
++{
++    KernelGraphicsManager *pKernelGraphicsManager = GPU_GET_KERNEL_GRAPHICS_MANAGER(pGpu);
++    KGRMGR_FECS_GLOBAL_TRACE_INFO *pFecsGlobalTraceInfo = kgrmgrGetFecsGlobalTraceInfo(pGpu, pKernelGraphicsManager);
++
++    NV_ASSERT_OR_RETURN_VOID(pFecsGlobalTraceInfo != NULL);
++
++    if (--pFecsGlobalTraceInfo->fecsCtxswLogConsumerCount == 0)
++        _fecsStopLogging(pGpu);
+ }
+ 
+ void
+diff --git a/src/nvidia/src/kernel/gpu/gr/flow_policy.c b/src/nvidia/src/kernel/gpu/gr/flow_policy.c
+new file mode 100644
+index 0000000..ffd4196
+--- /dev/null
++++ b/src/nvidia/src/kernel/gpu/gr/flow_policy.c
+@@ -0,0 +1,318 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#include "nv_stddef.h"
++
++#include "kernel/gpu/gr/flow_policy.h"
++
++//! An entity that ran within this time competes with the others.
++#define FLOW_ACTIVE_NS          (10 * FLOW_PERIOD_NS)
++
++/*!
++ * The engine switches within this time if there is nothing left to finish. It
++ * also counts a slice from before the log says that the run started, so a switch
++ * that is requested up to this long before the end of a slice still ends it.
++ */
++#define FLOW_SWITCH_NS          (100 * FLOW_NS_PER_US)
++
++static NvBool
++_flowIsActive(const FLOW_ENTITY *pEntity, NvU64 now)
++{
++    // Its last run may have ended after the time of the caller.
++    return (pEntity->stopped != 0) && (pEntity->stopped + FLOW_ACTIVE_NS > now);
++}
++
++static void
++_flowSleep(FLOW_ENTITY *pEntity)
++{
++    pEntity->bQueued = NV_FALSE;
++    flowEndBurst(&pEntity->flow, pEntity->stopped);
++}
++
++static void
++_flowAdvanceClock(FLOW_SCHED *pSched, NvU64 vtime)
++{
++    if ((NvS64)(vtime - pSched->clock) > 0)
++        pSched->clock = vtime;
++}
++
++/*!
++ * The clock follows short bursts. When every queued entity computes for long, it
++ * goes on with the one that is behind the others.
++ */
++static void
++_flowUnfreezeClock(FLOW_SCHED *pSched)
++{
++    const FLOW_ENTITY *pFirst = NULL;
++    const FLOW_ENTITY *pEntity;
++
++    for (pEntity = pSched->pEntities; pEntity != NULL; pEntity = pEntity->pNext)
++    {
++        if (pEntity->bQueued &&
++            ((pFirst == NULL) || ((NvS64)(pEntity->flow.vtime - pFirst->flow.vtime) < 0)))
++        {
++            pFirst = pEntity;
++        }
++    }
++
++    if (pFirst != NULL)
++        _flowAdvanceClock(pSched, pFirst->flow.vtime);
++}
++
++//! Take the score of an entity that woke up into those of the period.
++static void
++_flowNoteScore(FLOW_SCHED *pSched, NvU32 latCri, NvU64 now)
++{
++    if ((pSched->scores.count != 0) && (now - pSched->scores.start >= FLOW_PERIOD_NS))
++    {
++        pSched->scores.avg   = (NvU32)flowAverage(pSched->scores.avg,
++                                                  pSched->scores.sum / pSched->scores.count);
++        pSched->scores.max   = (NvU32)flowAverage(pSched->scores.max, pSched->scores.top);
++        pSched->scores.bar   = flowUrgentBar(pSched->scores.avg, pSched->scores.max);
++        pSched->scores.sum   = 0;
++        pSched->scores.count = 0;
++        pSched->scores.top   = 0;
++    }
++    if (pSched->scores.count == 0)
++        pSched->scores.start = now;
++    pSched->scores.sum += latCri;
++    pSched->scores.count++;
++    pSched->scores.top = NV_MAX(pSched->scores.top, latCri);
++}
++
++static NvU64
++_flowDeadline(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity)
++{
++    return flowClampVtime(pEntity->flow.vtime, pSched->clock) +
++           flowDeadlineOffset(&pEntity->flow);
++}
++
++//! How much later than the average of the others that compete the entity is due
++static NvS64
++_flowLag(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity, NvU64 now)
++{
++    const NvU64        deadline = _flowDeadline(pSched, pEntity);
++    const FLOW_ENTITY *pOther;
++    NvS64              sum = 0;
++    NvS64              count = 0;
++
++    for (pOther = pSched->pEntities; pOther != NULL; pOther = pOther->pNext)
++    {
++        if ((pOther == pEntity) || !_flowIsActive(pOther, now))
++            continue;
++        sum += (NvS64)(deadline - _flowDeadline(pSched, pOther));
++        count++;
++    }
++
++    return (count != 0) ? sum / count : 0;
++}
++
++/*!
++ * The others get the shortest slice while an entity is urgent. So it has to be
++ * done quickly, and all urgent ones together may only hold up the others for as
++ * long as the budget.
++ */
++static NvBool
++_flowIsUrgent(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity, NvU64 now)
++{
++    const FLOW_STATE  *pFlow = &pEntity->flow;
++    const FLOW_ENTITY *pOther;
++    NvU64              total = flowExpectedBurst(pFlow);
++
++    if (!flowIsShortSleeper(pFlow) || (pFlow->burst >= FLOW_SLEEPER_BURST_NS))
++        return NV_FALSE;
++    if ((_flowLag(pSched, pEntity, now) >= 0) &&
++        !flowReachesBar(pFlow->latCri, pSched->scores.bar))
++        return NV_FALSE;
++
++    for (pOther = pSched->pEntities; pOther != NULL; pOther = pOther->pNext)
++    {
++        if ((pOther != pEntity) && pOther->bUrgent && _flowIsActive(pOther, now))
++            total += flowExpectedBurst(&pOther->flow);
++    }
++
++    return total <= FLOW_BUDGET_NS;
++}
++
++/*!
++ * Many draws cannot be interrupted, so an entity may outlast its slice and be
++ * done by then. It would look as if it had more work and never slept. One that
++ * is brief gets the time to finish, which shows that it sleeps.
++ */
++static NvU64
++_flowShareSlice(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity)
++{
++    const NvU64 share = flowBudgetSlice(pSched->active - 1);
++    const NvU64 whole = flowExpectedBurst(&pEntity->flow) + 2 * FLOW_SWITCH_NS;
++
++    return (whole <= FLOW_BUDGET_NS) ? NV_MAX(share, whole) : share;
++}
++
++void
++flowAddEntity(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity)
++{
++    pEntity->flow.vtime  = pSched->clock;
++    pEntity->flow.latCri = 1;
++    pEntity->pNext       = pSched->pEntities;
++    pSched->pEntities    = pEntity;
++}
++
++void
++flowRemoveEntity(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity)
++{
++    FLOW_ENTITY **ppLink = &pSched->pEntities;
++
++    while ((*ppLink != NULL) && (*ppLink != pEntity))
++        ppLink = &(*ppLink)->pNext;
++    if (*ppLink == NULL)
++        return;
++
++    *ppLink        = pEntity->pNext;
++    pEntity->pNext = NULL;
++    if (pSched->pRunning == pEntity)
++        pSched->pRunning = NULL;
++}
++
++void
++flowStartRun(FLOW_SCHED *pSched, FLOW_ENTITY *pEntity, NvU64 now)
++{
++    FLOW_ENTITY *pOther;
++
++    pSched->pRunning = pEntity;
++    if (pEntity == NULL)
++        return;
++
++    //
++    // An entity that did not run since this one last started missed a turn, so
++    // it had no work. One of the low level is not in every round, though.
++    //
++    for (pOther = pSched->pEntities; pOther != NULL; pOther = pOther->pNext)
++    {
++        if ((pOther != pEntity) && pOther->bQueued &&
++            (pOther->stopped <= pEntity->started) &&
++            (pEntity->turn.bLowLevel || !pOther->turn.bLowLevel))
++        {
++            _flowSleep(pOther);
++        }
++    }
++
++    if (!pEntity->bQueued)
++    {
++        _flowUnfreezeClock(pSched);
++        pEntity->flow.burst  = 0;
++        pEntity->flow.vtime  = flowClampVtime(pEntity->flow.vtime, pSched->clock);
++        pEntity->flow.latCri = flowCalcLatCri(&pEntity->flow);
++        pEntity->bQueued     = NV_TRUE;
++        _flowNoteScore(pSched, pEntity->flow.latCri, now);
++    }
++    pEntity->started = now;
++}
++
++void
++flowStopRun(FLOW_SCHED *pSched, const FLOW_STOP *pStop)
++{
++    FLOW_ENTITY *pEntity = pSched->pRunning;
++    FLOW_ENTITY *pOther;
++    NvU64        due;
++    NvU64        asked;
++    NvU64        ran;
++    NvBool       bOverran;
++    NvBool       bIdle;
++
++    pSched->pRunning = NULL;
++    if ((pEntity == NULL) || (pStop->stopped <= pEntity->started))
++        return;
++
++    due   = pEntity->started + pEntity->turn.slice;
++    asked = pStop->asked;
++    if ((asked < pEntity->started) || (asked > pStop->stopped))
++        asked = NV_MIN(due, pStop->stopped);
++
++    ran      = pStop->stopped - pEntity->started;
++    bOverran = (asked > due + FLOW_SWITCH_NS);
++    bIdle    = !pStop->bCut && (pStop->stopped - asked < FLOW_SWITCH_NS);
++
++    pEntity->stopped = pStop->stopped;
++    if (pStop->stopped - asked > FLOW_SLICE_MIN_NS)
++        pEntity->bSlowToStop = NV_TRUE;
++
++    //
++    // The engine is asked to switch once the slice is over, unless nobody has
++    // work. An entity that has none itself stays on the engine as well then, so
++    // it is unknown how long it really ran if it was idle in the end.
++    //
++    if (bOverran)
++    {
++        for (pOther = pSched->pEntities; pOther != NULL; pOther = pOther->pNext)
++        {
++            if ((pOther != pEntity) && pOther->bQueued)
++                _flowSleep(pOther);
++        }
++        if (bIdle)
++            ran = pEntity->turn.slice;
++    }
++
++    flowChargeRun(&pEntity->flow, ran);
++    if (!flowIsLongBurst(pEntity->flow.burst))
++        _flowAdvanceClock(pSched, pEntity->flow.vtime);
++
++    if (bOverran && bIdle)
++        pEntity->flow.burst = 0;
++    if ((asked + FLOW_SWITCH_NS < due) || (bOverran && bIdle))
++        _flowSleep(pEntity);
++}
++
++void
++flowLoseTrack(FLOW_SCHED *pSched)
++{
++    pSched->pRunning = NULL;
++}
++
++void
++flowJudge(FLOW_SCHED *pSched, NvU64 now)
++{
++    FLOW_ENTITY *pEntity;
++
++    pSched->active  = 0;
++    pSched->bUrgent = NV_FALSE;
++    pSched->bBrief  = NV_FALSE;
++
++    for (pEntity = pSched->pEntities; pEntity != NULL; pEntity = pEntity->pNext)
++    {
++        if (!_flowIsActive(pEntity, now))
++        {
++            pEntity->bUrgent = NV_FALSE;
++            continue;
++        }
++
++        pEntity->bUrgent = _flowIsUrgent(pSched, pEntity, now);
++        pSched->active++;
++        if (pEntity->bUrgent)
++            pSched->bUrgent = NV_TRUE;
++        if (!flowComputesLong(&pEntity->flow))
++            pSched->bBrief = NV_TRUE;
++    }
++}
++
++FLOW_TURN
++flowChooseTurn(const FLOW_SCHED *pSched, const FLOW_ENTITY *pEntity, NvU64 now)
++{
++    FLOW_TURN turn = pEntity->turn;
++
++    if ((pSched->active < 2) || !_flowIsActive(pEntity, now))
++        return turn;
++
++    turn.bLowLevel = !pEntity->bUrgent &&
++                     (pSched->bUrgent ||
++                      (pSched->bBrief && flowComputesLong(&pEntity->flow)));
++    if (pEntity->bUrgent)
++        turn.slice = FLOW_BUDGET_NS;
++    else if (turn.bLowLevel)
++        turn.slice = FLOW_SLICE_MIN_NS;
++    else
++        turn.slice = _flowShareSlice(pSched, pEntity);
++
++    return turn;
++}
+diff --git a/src/nvidia/src/kernel/gpu/gr/kernel_graphics.c b/src/nvidia/src/kernel/gpu/gr/kernel_graphics.c
+index 967e8ed..6ae51a3 100644
+--- a/src/nvidia/src/kernel/gpu/gr/kernel_graphics.c
++++ b/src/nvidia/src/kernel/gpu/gr/kernel_graphics.c
+@@ -364,6 +364,7 @@ kgraphicsStateLoad_IMPL
+     {
+         fecsBufferMap(pGpu, pKernelGraphics);
+         fecsBufferReset(pGpu, pKernelGraphics);
++        fecsTimerResume(pGpu);
+     }
+ 
+     if (pKernelGraphics->instance == 0)
+diff --git a/src/nvidia/src/kernel/gpu/gr/kernel_graphics_flow.c b/src/nvidia/src/kernel/gpu/gr/kernel_graphics_flow.c
+new file mode 100644
+index 0000000..88b4586
+--- /dev/null
++++ b/src/nvidia/src/kernel/gpu/gr/kernel_graphics_flow.c
+@@ -0,0 +1,473 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#include "kernel/gpu/gr/kernel_graphics_flow.h"
++
++#include "core/locks.h"
++#include "gpu/device/device.h"
++#include "gpu/gpu.h"
++#include "gpu/subdevice/subdevice.h"
++#include "gpu_mgr/gpu_mgr.h"
++#include "kernel/gpu/fifo/kernel_channel_group_api.h"
++#include "kernel/gpu/gr/fecs_event_list.h"
++#include "kernel/gpu/mig_mgr/kernel_mig_manager.h"
++#include "kernel/virtualization/hypervisor/hypervisor.h"
++#include "nvrm_registry.h"
++#include "os/os.h"
++#include "rmapi/rs_utils.h"
++#include "vgpu/rpc.h"
++
++#include "ctrl/ctrl0080/ctrl0080fifo.h"
++#include "ctrl/ctrl2080/ctrl2080gr.h"
++#include "ctrl/ctrla06c.h"
++
++//! How long a suspend may wait for the engine, and how often it asks
++#define KGRFLOW_FINISH_MAX_NS       FLOW_NS_PER_SEC
++#define KGRFLOW_FINISH_POLL_MS      5
++#define KGRFLOW_FINISH_CHECK_US     2000
++
++typedef struct
++{
++    FLOW_ENTITY         entity;
++    KernelChannelGroup *pKernelChannelGroup;
++    NvHandle            hClient;        //!< client that created the group
++    NvHandle            hSubdevice;     //!< a subdevice of that client
++    NvBool              bKeepTurn;
++    NvBool              bAskedToCut;
++    NvBool              bMayBeCut;      //!< the firmware agreed to that
++} KGRAPHICS_FLOW_GROUP;
++
++struct KGRAPHICS_FLOW
++{
++    FLOW_SCHED sched;
++    NvU64      now;     //!< time of the last switch
++};
++
++static KGRAPHICS_FLOW_GROUP *
++_kgrflowGroupOf(FLOW_ENTITY *pEntity)
++{
++    return NV_CONTAINEROF(pEntity, KGRAPHICS_FLOW_GROUP, entity);
++}
++
++static KGRAPHICS_FLOW_GROUP *
++_kgrflowFindGroup
++(
++    const KGRAPHICS_FLOW     *pFlow,
++    const KernelChannelGroup *pKernelChannelGroup
++)
++{
++    FLOW_ENTITY *pEntity;
++
++    for (pEntity = pFlow->sched.pEntities; pEntity != NULL; pEntity = pEntity->pNext)
++    {
++        KGRAPHICS_FLOW_GROUP *pGroup = _kgrflowGroupOf(pEntity);
++
++        if (pGroup->pKernelChannelGroup == pKernelChannelGroup)
++            return pGroup;
++    }
++
++    return NULL;
++}
++
++NvBool
++kgrflowIsEnabled(OBJGPU *pGpu)
++{
++    NvU32 data;
++
++    return (osReadRegistryDword(pGpu, NV_REG_STR_RM_FLOW_SCHED, &data) != NV_OK) ||
++           (data != NV_REG_STR_RM_FLOW_SCHED_DISABLE);
++}
++
++KGRAPHICS_FLOW *
++kgrflowCreate(OBJGPU *pGpu)
++{
++    KGRAPHICS_FLOW *pFlow;
++
++    if (!kgrflowIsEnabled(pGpu))
++        return NULL;
++
++    pFlow = portMemAllocNonPaged(sizeof(*pFlow));
++    if (pFlow != NULL)
++        portMemSet(pFlow, 0, sizeof(*pFlow));
++
++    return pFlow;
++}
++
++void
++kgrflowDestroy(KGRAPHICS_FLOW *pFlow)
++{
++    if (pFlow == NULL)
++        return;
++
++    while (pFlow->sched.pEntities != NULL)
++    {
++        FLOW_ENTITY *pEntity = pFlow->sched.pEntities;
++
++        flowRemoveEntity(&pFlow->sched, pEntity);
++        portMemFree(_kgrflowGroupOf(pEntity));
++    }
++    portMemFree(pFlow);
++}
++
++NvBool
++kgrflowHasGroups(const KGRAPHICS_FLOW *pFlow)
++{
++    return (pFlow != NULL) && (pFlow->sched.pEntities != NULL);
++}
++
++//! Only the firmware of a GPU that is not shared by other means is asked.
++static NvBool
++_kgrflowIsSupported(OBJGPU *pGpu)
++{
++    return IS_GSP_CLIENT(pGpu) && !IS_VIRTUAL(pGpu) && !hypervisorIsVgxHyper() &&
++           !IS_MIG_ENABLED(pGpu);
++}
++
++void
++kgrflowAddGroup
++(
++    OBJGPU                *pGpu,
++    KernelChannelGroupApi *pKernelChannelGroupApi
++)
++{
++    KGRAPHICS_FLOW       *pFlow               = fecsGetFlow(pGpu);
++    KernelChannelGroup   *pKernelChannelGroup = pKernelChannelGroupApi->pKernelChannelGroup;
++    KGRAPHICS_FLOW_GROUP *pGroup;
++    Subdevice            *pSubdevice;
++
++    if ((pFlow == NULL) || !_kgrflowIsSupported(pGpu) ||
++        !RM_ENGINE_TYPE_IS_GR(pKernelChannelGroup->engineType))
++        return;
++
++    if (subdeviceGetByInstance(RES_GET_CLIENT(pKernelChannelGroupApi),
++                               RES_GET_PARENT_HANDLE(pKernelChannelGroupApi),
++                               0, &pSubdevice) != NV_OK)
++        return;
++
++    pGroup = portMemAllocNonPaged(sizeof(*pGroup));
++    if (pGroup == NULL)
++        return;
++
++    if (!kgrflowHasGroups(pFlow) && (fecsStartFlow(pGpu) != NV_OK))
++    {
++        portMemFree(pGroup);
++        return;
++    }
++
++    portMemSet(pGroup, 0, sizeof(*pGroup));
++    pGroup->pKernelChannelGroup   = pKernelChannelGroup;
++    pGroup->hClient               = RES_GET_CLIENT_HANDLE(pKernelChannelGroupApi);
++    pGroup->hSubdevice            = RES_GET_HANDLE(pSubdevice);
++    pGroup->entity.turn.slice     = pKernelChannelGroup->timesliceUs * FLOW_NS_PER_US;
++    pGroup->entity.turn.bLowLevel = NV_FALSE;
++    flowAddEntity(&pFlow->sched, &pGroup->entity);
++}
++
++void
++kgrflowRemoveGroup
++(
++    OBJGPU                   *pGpu,
++    const KernelChannelGroup *pKernelChannelGroup
++)
++{
++    KGRAPHICS_FLOW       *pFlow = fecsGetFlow(pGpu);
++    KGRAPHICS_FLOW_GROUP *pGroup;
++
++    if (pFlow == NULL)
++        return;
++
++    pGroup = _kgrflowFindGroup(pFlow, pKernelChannelGroup);
++    if (pGroup == NULL)
++        return;
++
++    flowRemoveEntity(&pFlow->sched, &pGroup->entity);
++    portMemFree(pGroup);
++
++    if (!kgrflowHasGroups(pFlow))
++        fecsStopFlow(pGpu);
++}
++
++void
++kgrflowKeepTurn
++(
++    OBJGPU                   *pGpu,
++    const KernelChannelGroup *pKernelChannelGroup
++)
++{
++    KGRAPHICS_FLOW       *pFlow = fecsGetFlow(pGpu);
++    KGRAPHICS_FLOW_GROUP *pGroup;
++
++    if (pFlow == NULL)
++        return;
++
++    pGroup = _kgrflowFindGroup(pFlow, pKernelChannelGroup);
++    if (pGroup != NULL)
++    {
++        pGroup->bKeepTurn             = NV_TRUE;
++        pGroup->entity.turn.slice     = pKernelChannelGroup->timesliceUs * FLOW_NS_PER_US;
++        pGroup->entity.turn.bLowLevel =
++            (pKernelChannelGroup->pInterleaveLevel[gpumgrGetSubDeviceInstanceFromGpu(pGpu)] ==
++             NVA06C_CTRL_INTERLEAVE_LEVEL_LOW);
++    }
++}
++
++void
++kgrflowNoteSwitch
++(
++    KGRAPHICS_FLOW              *pFlow,
++    const KGRAPHICS_FLOW_SWITCH *pSwitch
++)
++{
++    KGRAPHICS_FLOW_GROUP *pOld;
++    KGRAPHICS_FLOW_GROUP *pNew;
++
++    if (!kgrflowHasGroups(pFlow))
++        return;
++
++    pOld = _kgrflowFindGroup(pFlow, pSwitch->pOld);
++    pNew = _kgrflowFindGroup(pFlow, pSwitch->pNew);
++
++    if (pSwitch->bLost || (pOld == NULL) || (pSwitch->stop.stopped == 0) ||
++        (pFlow->sched.pRunning != &pOld->entity))
++    {
++        flowLoseTrack(&pFlow->sched);
++    }
++    else
++    {
++        flowStopRun(&pFlow->sched, &pSwitch->stop);
++        pFlow->now = pSwitch->stop.stopped;
++    }
++
++    if ((pNew != NULL) && (pSwitch->started != 0))
++    {
++        flowStartRun(&pFlow->sched, &pNew->entity, pSwitch->started);
++        pFlow->now = pSwitch->started;
++    }
++}
++
++/*!
++ * The firmware only knows the handles of clients that own the group. The one
++ * that created it may be gone if another one duplicated it.
++ */
++static KernelChannelGroupApi *
++_kgrflowGetOwner(const KGRAPHICS_FLOW_GROUP *pGroup)
++{
++    KernelChannelGroupApi **ppOwner = listHead(&pGroup->pKernelChannelGroup->apiObjList);
++
++    return (ppOwner != NULL) ? *ppOwner : NULL;
++}
++
++static NV_STATUS
++_kgrflowSetTurn
++(
++    OBJGPU               *pGpu,
++    KGRAPHICS_FLOW_GROUP *pGroup,
++    const FLOW_TURN      *pTurn
++)
++{
++    KernelChannelGroup    *pKernelChannelGroup = pGroup->pKernelChannelGroup;
++    KernelChannelGroupApi *pOwner = _kgrflowGetOwner(pGroup);
++    const NvBool           bLevelChanged = (pTurn->bLowLevel != pGroup->entity.turn.bLowLevel);
++    NV_STATUS              status = NV_OK;
++
++    NV_CHECK_OR_RETURN(LEVEL_INFO, pOwner != NULL, NV_ERR_OBJECT_NOT_FOUND);
++
++    if (bLevelChanged)
++    {
++        NVA06C_CTRL_INTERLEAVE_LEVEL_PARAMS params = {0};
++
++        params.tsgInterleaveLevel = pTurn->bLowLevel ? NVA06C_CTRL_INTERLEAVE_LEVEL_LOW :
++                                                       KCHANGRP_DEFAULT_INTERLEAVE_LEVEL;
++        NV_RM_RPC_CONTROL(pGpu,
++                          RES_GET_CLIENT_HANDLE(pOwner),
++                          RES_GET_HANDLE(pOwner),
++                          NVA06C_CTRL_CMD_SET_INTERLEAVE_LEVEL,
++                          &params,
++                          sizeof(params),
++                          status);
++        NV_CHECK_OK_OR_RETURN(LEVEL_INFO, status);
++        NV_CHECK_OK_OR_RETURN(LEVEL_INFO,
++            kchangrpSetInterleaveLevel(pGpu, pKernelChannelGroup, params.tsgInterleaveLevel));
++
++        pGroup->entity.turn.bLowLevel = pTurn->bLowLevel;
++    }
++
++    // The firmware only applies a new level once a slice is set after it.
++    if (bLevelChanged || (pTurn->slice != pGroup->entity.turn.slice))
++    {
++        NVA06C_CTRL_TIMESLICE_PARAMS params = {0};
++
++        params.timesliceUs = pTurn->slice / FLOW_NS_PER_US;
++        NV_RM_RPC_CONTROL(pGpu,
++                          RES_GET_CLIENT_HANDLE(pOwner),
++                          RES_GET_HANDLE(pOwner),
++                          NVA06C_CTRL_CMD_SET_TIMESLICE,
++                          &params,
++                          sizeof(params),
++                          status);
++        NV_CHECK_OK_OR_RETURN(LEVEL_INFO, status);
++
++        pKernelChannelGroup->timesliceUs = params.timesliceUs;
++        pGroup->entity.turn.slice        = pTurn->slice;
++    }
++
++    return NV_OK;
++}
++
++/*!
++ * Let the engine interrupt the drawing of a group in the middle, which it does
++ * not do by default. The firmware refuses this for groups that only compute.
++ */
++static NvBool
++_kgrflowAllowToCut
++(
++    OBJGPU               *pGpu,
++    KGRAPHICS_FLOW_GROUP *pGroup
++)
++{
++    NV2080_CTRL_GR_SET_CTXSW_PREEMPTION_MODE_PARAMS params = {0};
++    KernelChannelGroupApi *pOwner = _kgrflowGetOwner(pGroup);
++    NV_STATUS              status = NV_OK;
++
++    if ((pOwner == NULL) || (RES_GET_CLIENT_HANDLE(pOwner) != pGroup->hClient))
++        return NV_FALSE;
++
++    params.flags           = DRF_DEF(2080_CTRL_GR, _SET_CTXSW_PREEMPTION_MODE_FLAGS, _GFXP, _SET);
++    params.hChannel        = RES_GET_HANDLE(pOwner);
++    params.gfxpPreemptMode = NV2080_CTRL_SET_CTXSW_PREEMPTION_MODE_GFX_GFXP;
++    NV_RM_RPC_CONTROL(pGpu,
++                      pGroup->hClient,
++                      pGroup->hSubdevice,
++                      NV2080_CTRL_CMD_GR_SET_CTXSW_PREEMPTION_MODE,
++                      &params,
++                      sizeof(params),
++                      status);
++    NV_CHECK_OK(status, LEVEL_INFO, status);
++
++    return status == NV_OK;
++}
++
++void
++kgrflowUpdate
++(
++    OBJGPU         *pGpu,
++    KGRAPHICS_FLOW *pFlow
++)
++{
++    FLOW_ENTITY *pEntity;
++
++    if (!kgrflowHasGroups(pFlow) || !gpuIsGpuFullPower(pGpu))
++        return;
++
++    NV_ASSERT_OR_RETURN_VOID(rmDeviceGpuLockIsOwner(pGpu->gpuInstance));
++
++    flowJudge(&pFlow->sched, pFlow->now);
++
++    for (pEntity = pFlow->sched.pEntities; pEntity != NULL; pEntity = pEntity->pNext)
++    {
++        KGRAPHICS_FLOW_GROUP *pGroup = _kgrflowGroupOf(pEntity);
++        const FLOW_TURN       turn   = flowChooseTurn(&pFlow->sched, pEntity, pFlow->now);
++
++        // The program that owns the group schedules it itself.
++        if (pGroup->bKeepTurn)
++            continue;
++
++        if (pEntity->bSlowToStop && !pGroup->bAskedToCut)
++        {
++            pGroup->bAskedToCut = NV_TRUE;
++            pGroup->bMayBeCut   = _kgrflowAllowToCut(pGpu, pGroup);
++        }
++
++        // Do not ask again and again if the firmware refuses.
++        if (_kgrflowSetTurn(pGpu, pGroup, &turn) != NV_OK)
++            pGroup->bKeepTurn = NV_TRUE;
++    }
++}
++
++/*!
++ * The firmware takes the group off the engine for the check and puts it back
++ * afterwards. A group that cannot be checked counts as finished.
++ */
++static NvBool
++_kgrflowHasWork
++(
++    OBJGPU                               *pGpu,
++    const KGRAPHICS_FLOW_GROUP           *pGroup,
++    NV0080_CTRL_FIFO_IDLE_CHANNELS_PARAMS *pParams
++)
++{
++    KernelChannelGroupApi *pOwner = _kgrflowGetOwner(pGroup);
++    CHANNEL_NODE          *pNode;
++    NV_STATUS              status = NV_OK;
++
++    if (pOwner == NULL)
++        return NV_FALSE;
++
++    pParams->numChannels = 0;
++    for (pNode = pGroup->pKernelChannelGroup->pChanList->pHead; pNode != NULL; pNode = pNode->pNext)
++    {
++        if ((RES_GET_CLIENT_HANDLE(pNode->pKernelChannel) == RES_GET_CLIENT_HANDLE(pOwner)) &&
++            (pParams->numChannels < NV0080_CTRL_CMD_FIFO_IDLE_CHANNELS_MAX_CHANNELS))
++        {
++            pParams->hChannels[pParams->numChannels++] = RES_GET_HANDLE(pNode->pKernelChannel);
++        }
++    }
++    if (pParams->numChannels == 0)
++        return NV_FALSE;
++
++    pParams->flags   = DRF_DEF(OS30, _FLAGS, _BEHAVIOR, _SPIN) |
++                       DRF_DEF(OS30, _FLAGS, _CHANNEL, _LIST) |
++                       DRF_DEF(OS30, _FLAGS, _IDLE, _GRAPHICS);
++    pParams->timeout = KGRFLOW_FINISH_CHECK_US;
++    NV_RM_RPC_CONTROL(pGpu,
++                      RES_GET_CLIENT_HANDLE(pOwner),
++                      RES_GET_PARENT_HANDLE(pOwner),
++                      NV0080_CTRL_CMD_FIFO_IDLE_CHANNELS,
++                      pParams,
++                      sizeof(*pParams),
++                      status);
++
++    return status == NV_ERR_TIMEOUT;
++}
++
++void
++kgrflowFinishWork(OBJGPU *pGpu)
++{
++    const NvU64                            start = osGetMonotonicTimeNs();
++    NV0080_CTRL_FIFO_IDLE_CHANNELS_PARAMS *pParams;
++    NvBool                                 bBusy;
++
++    if (fecsGetFlow(pGpu) == NULL)
++        return;
++
++    pParams = portMemAllocNonPaged(sizeof(*pParams));
++    if (pParams == NULL)
++        return;
++
++    do
++    {
++        const KGRAPHICS_FLOW *pFlow;
++        FLOW_ENTITY          *pEntity;
++
++        // The log is read between two checks, which needs the lock as well.
++        if (rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_FIFO) != NV_OK)
++            break;
++
++        bBusy = NV_FALSE;
++        pFlow = fecsGetFlow(pGpu);
++        for (pEntity = pFlow->sched.pEntities; (pEntity != NULL) && !bBusy; pEntity = pEntity->pNext)
++        {
++            const KGRAPHICS_FLOW_GROUP *pGroup = _kgrflowGroupOf(pEntity);
++
++            bBusy = pGroup->bMayBeCut && _kgrflowHasWork(pGpu, pGroup, pParams);
++        }
++        rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
++
++        if (bBusy)
++            osDelay(KGRFLOW_FINISH_POLL_MS);
++    } while (bBusy && (osGetMonotonicTimeNs() - start < KGRFLOW_FINISH_MAX_NS));
++
++    portMemFree(pParams);
++}
+diff --git a/src/nvidia/srcs.mk b/src/nvidia/srcs.mk
+index 62b4048..5f06328 100644
+--- a/src/nvidia/srcs.mk
++++ b/src/nvidia/srcs.mk
+@@ -606,8 +606,10 @@ SRCS += src/kernel/gpu/gr/arch/maxwell/kgraphics_gm200.c
+ SRCS += src/kernel/gpu/gr/arch/pascal/kgraphics_gp100.c
+ SRCS += src/kernel/gpu/gr/arch/turing/kgraphics_tu102.c
+ SRCS += src/kernel/gpu/gr/fecs_event_list.c
++SRCS += src/kernel/gpu/gr/flow_policy.c
+ SRCS += src/kernel/gpu/gr/kernel_graphics.c
+ SRCS += src/kernel/gpu/gr/kernel_graphics_context.c
++SRCS += src/kernel/gpu/gr/kernel_graphics_flow.c
+ SRCS += src/kernel/gpu/gr/kernel_graphics_manager.c
+ SRCS += src/kernel/gpu/gr/kernel_graphics_object.c
+ SRCS += src/kernel/gpu/gr/kernel_sm_debugger_session.c

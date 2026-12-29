@@ -1,0 +1,16 @@
+version = 1
+
+# The patches contain the source of flow, and lines of the files that they change.
+[[annotations]]
+path = "patches/nvidia/*.patch"
+SPDX-FileCopyrightText = [
+    "Copyright (c) 2026 Galih Tama <galpt@v.recipes>",
+    "Copyright (c) 1997-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.",
+]
+SPDX-License-Identifier = "GPL-2.0-only AND MIT"
+precedence = "override"
+
+[[annotations]]
+path = ["README*.md", "REUSE.toml", "patches/nvidia/SHA256SUMS", ".github/**"]
+SPDX-FileCopyrightText = "Copyright (c) 2026 Galih Tama <galpt@v.recipes>"
+SPDX-License-Identifier = "GPL-2.0-only"

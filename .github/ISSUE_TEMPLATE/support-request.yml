@@ -1,0 +1,47 @@
+name: Support request
+description: Ask for support of a newer driver version, another distribution, or another graphics card
+title: "Support for "
+body:
+  - type: dropdown
+    id: subject
+    attributes:
+      label: What should be supported?
+      options:
+        - A newer driver version
+        - Another Linux distribution
+        - Another graphics card
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Driver version
+      placeholder: "620.85.02"
+    validations:
+      required: true
+  - type: input
+    id: distribution
+    attributes:
+      label: Distribution and its version
+      placeholder: "Fedora 44"
+    validations:
+      required: true
+  - type: input
+    id: package
+    attributes:
+      label: Driver package
+      placeholder: "akmod-nvidia from RPM Fusion"
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card
+      placeholder: "GeForce RTX 3050 Laptop GPU"
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of ./flow-gpusched.sh status
+      render: text
