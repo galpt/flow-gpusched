@@ -1,5 +1,5 @@
 diff --git a/drivers/gpu/drm/scheduler/Makefile b/drivers/gpu/drm/scheduler/Makefile
-index 74e75ef..5ab447f 100644
+index 74e75ef..44bd845 100644
 --- a/drivers/gpu/drm/scheduler/Makefile
 +++ b/drivers/gpu/drm/scheduler/Makefile
 @@ -20,7 +20,7 @@
@@ -7,13 +7,41 @@ index 74e75ef..5ab447f 100644
  #
  #
 -gpu-sched-y := sched_main.o sched_fence.o sched_entity.o sched_rq.o
-+gpu-sched-y := sched_main.o sched_fence.o sched_entity.o sched_rq.o sched_flow.o
++gpu-sched-y := sched_main.o sched_fence.o sched_entity.o sched_rq.o sched_flow.o sched_suspend.o
  
  obj-$(CONFIG_DRM_SCHED) += gpu-sched.o
  
+diff --git a/drivers/gpu/drm/scheduler/sched_fence.c b/drivers/gpu/drm/scheduler/sched_fence.c
+index b7a4cb9..430b2bf 100644
+--- a/drivers/gpu/drm/scheduler/sched_fence.c
++++ b/drivers/gpu/drm/scheduler/sched_fence.c
+@@ -35,15 +35,22 @@ static struct kmem_cache *sched_fence_slab;
+ 
+ static int __init drm_sched_fence_slab_init(void)
+ {
++	int ret;
++
+ 	sched_fence_slab = KMEM_CACHE(drm_sched_fence, SLAB_HWCACHE_ALIGN);
+ 	if (!sched_fence_slab)
+ 		return -ENOMEM;
+ 
+-	return 0;
++	ret = drm_sched_suspend_init();
++	if (ret)
++		kmem_cache_destroy(sched_fence_slab);
++
++	return ret;
+ }
+ 
+ static void __exit drm_sched_fence_slab_fini(void)
+ {
++	drm_sched_suspend_fini();
+ 	rcu_barrier();
+ 	kmem_cache_destroy(sched_fence_slab);
+ }
 diff --git a/drivers/gpu/drm/scheduler/sched_flow.c b/drivers/gpu/drm/scheduler/sched_flow.c
 new file mode 100644
-index 0000000..3a75ae8
+index 0000000..bea1978
 --- /dev/null
 +++ b/drivers/gpu/drm/scheduler/sched_flow.c
 @@ -0,0 +1,477 @@
@@ -61,7 +89,7 @@ index 0000000..3a75ae8
 +#define FLOW_OVERDUE_NS		FLOW_BURST_MAX_NS
 +
 +/* The version of scx_flow that this follows, and the release of flow for it */
-+#define DRM_SCHED_FLOW_VERSION "5.3.19-r1"
++#define DRM_SCHED_FLOW_VERSION "5.3.19-r2"
 +
 +MODULE_VERSION("flow-" DRM_SCHED_FLOW_VERSION);
 +MODULE_INFO(flow_gpusched, DRM_SCHED_FLOW_VERSION);
@@ -385,7 +413,7 @@ index 0000000..3a75ae8
 +void drm_sched_flow_job_done(struct drm_gpu_scheduler *sched,
 +			     struct drm_sched_job *job, ktime_t duration)
 +{
-+	struct drm_sched_flow *flow = drm_sched_to_flow(sched);
++	struct drm_sched_flow *flow = &drm_sched_to_ext(sched)->flow;
 +	struct drm_sched_entity_stats *stats = job->entity_stats;
 +	struct flow_state *state = &stats->flow.state;
 +	u64 ran = max_t(s64, ktime_to_ns(duration), 0);
@@ -425,7 +453,7 @@ index 0000000..3a75ae8
 +drm_sched_flow_select_entity(struct drm_gpu_scheduler *sched,
 +			     struct drm_sched_rq *rq)
 +{
-+	struct drm_sched_flow *flow = drm_sched_to_flow(sched);
++	struct drm_sched_flow *flow = &drm_sched_to_ext(sched)->flow;
 +	struct drm_sched_flow_candidate best = {};
 +	u64 now = ktime_get_ns();
 +	struct rb_node *rb;
@@ -798,19 +826,20 @@ index 0000000..21949bf
 +
 +#endif
 diff --git a/drivers/gpu/drm/scheduler/sched_internal.h b/drivers/gpu/drm/scheduler/sched_internal.h
-index 32d3ddb..33c6786 100644
+index 32d3ddb..443bdf0 100644
 --- a/drivers/gpu/drm/scheduler/sched_internal.h
 +++ b/drivers/gpu/drm/scheduler/sched_internal.h
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,9 @@
  #include <linux/kref.h>
  #include <linux/spinlock.h>
  
 +#include "sched_flow.h"
++#include "sched_suspend.h"
 +
  /**
   * struct drm_sched_entity_stats - execution stats for an entity.
   * @kref: reference count for the object.
-@@ -15,6 +17,7 @@
+@@ -15,6 +18,7 @@
   * @prev_runtime: previous @runtime used to get the runtime delta.
   * @vruntime: virtual runtime as accumulated by the fair algorithm.
   * @avg_job_us: average job duration.
@@ -818,29 +847,33 @@ index 32d3ddb..33c6786 100644
   *
   * Because jobs and entities have decoupled lifetimes, ie. we cannot access the
   * entity once the job has been de-queued, and we do need know how much GPU time
-@@ -29,14 +32,33 @@ struct drm_sched_entity_stats {
+@@ -29,14 +33,37 @@ struct drm_sched_entity_stats {
  	ktime_t		vruntime;
  
  	struct ewma_drm_sched_avgtime   avg_job_us;
 +	struct drm_sched_flow_task	flow;
-+};
-+
-+/**
-+ * struct drm_sched_rq_flow - run queue along with the state of flow
-+ * @rq: the run queue
-+ * @flow: state of flow for the scheduler, only used in its first run queue
-+ */
-+struct drm_sched_rq_flow {
-+	struct drm_sched_rq	rq;
-+	struct drm_sched_flow	flow;
  };
  
 -/* Used to choose between FIFO and RR job-scheduling */
-+static inline struct drm_sched_flow *
-+drm_sched_to_flow(struct drm_gpu_scheduler *sched)
++/**
++ * struct drm_sched_rq_ext - run queue along with more about its scheduler
++ * @rq: the run queue
++ * @flow: state of flow for the scheduler
++ * @suspend: entry for the time before a suspend
++ *
++ * Only the first run queue of a scheduler uses the fields after @rq.
++ */
++struct drm_sched_rq_ext {
++	struct drm_sched_rq	rq;
++	struct drm_sched_flow	flow;
++	struct drm_sched_suspend suspend;
++};
++
++static inline struct drm_sched_rq_ext *
++drm_sched_to_ext(struct drm_gpu_scheduler *sched)
 +{
-+	return &container_of(sched->sched_rq[DRM_SCHED_PRIORITY_KERNEL],
-+			     struct drm_sched_rq_flow, rq)->flow;
++	return container_of(sched->sched_rq[DRM_SCHED_PRIORITY_KERNEL],
++			    struct drm_sched_rq_ext, rq);
 +}
 +
 +/* Used to choose between the job-scheduling policies */
@@ -854,7 +887,7 @@ index 32d3ddb..33c6786 100644
  bool drm_sched_can_queue(struct drm_gpu_scheduler *sched,
  			 struct drm_sched_entity *entity);
 diff --git a/drivers/gpu/drm/scheduler/sched_main.c b/drivers/gpu/drm/scheduler/sched_main.c
-index 1a40a35..98739d6 100644
+index 1a40a35..71b92ec 100644
 --- a/drivers/gpu/drm/scheduler/sched_main.c
 +++ b/drivers/gpu/drm/scheduler/sched_main.c
 @@ -83,13 +83,13 @@
@@ -901,7 +934,7 @@ index 1a40a35..98739d6 100644
  	for (i = DRM_SCHED_PRIORITY_KERNEL; i < sched->num_rqs; i++) {
 -		sched->sched_rq[i] = kzalloc_obj(*sched->sched_rq[i]);
 -		if (!sched->sched_rq[i])
-+		struct drm_sched_rq_flow *rq = kzalloc_obj(*rq);
++		struct drm_sched_rq_ext *rq = kzalloc_obj(*rq);
 +
 +		if (!rq)
  			goto Out_unroll;
@@ -910,6 +943,22 @@ index 1a40a35..98739d6 100644
  		drm_sched_rq_init(sched, sched->sched_rq[i]);
  	}
  
+@@ -1174,6 +1183,7 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
+ 	ewma_drm_sched_avgtime_init(&sched->avg_job_us);
+ 
+ 	sched->ready = true;
++	drm_sched_suspend_add(&drm_sched_to_ext(sched)->suspend, sched);
+ 	return 0;
+ Out_unroll:
+ 	for (--i ; i >= DRM_SCHED_PRIORITY_KERNEL; i--)
+@@ -1223,6 +1233,7 @@ void drm_sched_fini(struct drm_gpu_scheduler *sched)
+ {
+ 	int i;
+ 
++	drm_sched_suspend_remove(&drm_sched_to_ext(sched)->suspend);
+ 	drm_sched_wqueue_stop(sched);
+ 
+ 	/* Wakeup everyone stuck in drm_sched_entity_flush for this scheduler */
 diff --git a/drivers/gpu/drm/scheduler/sched_rq.c b/drivers/gpu/drm/scheduler/sched_rq.c
 index 6f67a14..08227f1 100644
 --- a/drivers/gpu/drm/scheduler/sched_rq.c
@@ -937,3 +986,248 @@ index 6f67a14..08227f1 100644
  
  		drm_sched_rq_update_fifo_locked(entity, rq, ts);
  	} else {
+diff --git a/drivers/gpu/drm/scheduler/sched_suspend.c b/drivers/gpu/drm/scheduler/sched_suspend.c
+new file mode 100644
+index 0000000..6073cc2
+--- /dev/null
++++ b/drivers/gpu/drm/scheduler/sched_suspend.c
+@@ -0,0 +1,205 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (c) 2026 Galih Tama <galpt@v.recipes> */
++
++/**
++ * DOC: Suspend
++ *
++ * When a computer is suspended, a driver may only wait for the jobs that its
++ * hardware already has. Those that still wait in the entities are then sent
++ * while the hardware is being switched off, or after that.
++ *
++ * All jobs are therefore finished beforehand. The programs are frozen by then
++ * and cannot submit more, while the drivers and the hardware still work. This is
++ * the time at which devices are prepared for a suspend, so a device is
++ * registered that stands for all schedulers.
++ *
++ * The jobs are not held back instead, since a driver may wait for one of them
++ * when it is suspended, such as for a picture that is about to be shown.
++ */
++
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++
++#include <drm/gpu_scheduler.h>
++
++#include "sched_internal.h"
++#include "sched_suspend.h"
++
++/* The suspend is given up if there is still work after this time. */
++#define SUSPEND_TIMEOUT_MS	10000
++
++/* Work that is blocked is only waited for this long. */
++#define SUSPEND_BLOCKED_MS	1000
++
++#define SUSPEND_POLL_MS		5
++
++/*
++ * A job is counted in neither place for a moment when it moves from its entity
++ * to the hardware, or when the one that it depends on is finished. There is no
++ * work left once none was found this many times in a row.
++ */
++#define SUSPEND_IDLE_POLLS	3
++
++/**
++ * enum drm_sched_suspend_work - what is left to do before a suspend
++ * @DRM_SCHED_SUSPEND_IDLE: nothing
++ * @DRM_SCHED_SUSPEND_BLOCKED: only jobs that wait for something else. That may
++ *	be another device, which will finish, or a program, which is frozen. The
++ *	same goes for a scheduler that was stopped, as it may never start again.
++ * @DRM_SCHED_SUSPEND_BUSY: jobs that the hardware has or can get
++ */
++enum drm_sched_suspend_work {
++	DRM_SCHED_SUSPEND_IDLE,
++	DRM_SCHED_SUSPEND_BLOCKED,
++	DRM_SCHED_SUSPEND_BUSY,
++};
++
++static DEFINE_MUTEX(suspend_lock);
++static LIST_HEAD(suspend_list);
++static struct platform_device *suspend_device;
++
++static enum drm_sched_suspend_work
++drm_sched_suspend_rq_work(struct drm_sched_rq *rq)
++{
++	enum drm_sched_suspend_work work = DRM_SCHED_SUSPEND_IDLE;
++	struct drm_sched_entity *entity;
++
++	spin_lock(&rq->lock);
++	list_for_each_entry(entity, &rq->entities, list) {
++		if (drm_sched_entity_is_ready(entity)) {
++			work = DRM_SCHED_SUSPEND_BUSY;
++			break;
++		}
++		if (spsc_queue_count(&entity->job_queue))
++			work = DRM_SCHED_SUSPEND_BLOCKED;
++	}
++	spin_unlock(&rq->lock);
++
++	return work;
++}
++
++static enum drm_sched_suspend_work
++drm_sched_suspend_sched_work(struct drm_gpu_scheduler *sched)
++{
++	enum drm_sched_suspend_work work = DRM_SCHED_SUSPEND_IDLE;
++	int i;
++
++	if (atomic_read(&sched->credit_count) || work_busy(&sched->work_run_job))
++		work = DRM_SCHED_SUSPEND_BUSY;
++
++	for (i = DRM_SCHED_PRIORITY_KERNEL; i < sched->num_rqs; i++)
++		work = max(work, drm_sched_suspend_rq_work(sched->sched_rq[i]));
++
++	if (READ_ONCE(sched->pause_submit))
++		work = min(work, DRM_SCHED_SUSPEND_BLOCKED);
++
++	return work;
++}
++
++static enum drm_sched_suspend_work drm_sched_suspend_work(void)
++{
++	enum drm_sched_suspend_work work = DRM_SCHED_SUSPEND_IDLE;
++	struct drm_sched_suspend *suspend;
++
++	guard(mutex)(&suspend_lock);
++
++	list_for_each_entry(suspend, &suspend_list, node)
++		work = max(work, drm_sched_suspend_sched_work(suspend->sched));
++
++	return work;
++}
++
++static int drm_sched_suspend_prepare(struct device *dev)
++{
++	unsigned long start = jiffies;
++	unsigned long busy = start;
++	int idle_polls = 0;
++
++	while (idle_polls < SUSPEND_IDLE_POLLS) {
++		switch (drm_sched_suspend_work()) {
++		case DRM_SCHED_SUSPEND_IDLE:
++			idle_polls++;
++			break;
++		case DRM_SCHED_SUSPEND_BLOCKED:
++			idle_polls = 0;
++			if (time_after(jiffies, busy + msecs_to_jiffies(SUSPEND_BLOCKED_MS)))
++				return 0;
++			break;
++		case DRM_SCHED_SUSPEND_BUSY:
++			idle_polls = 0;
++			busy = jiffies;
++			if (time_after(busy, start + msecs_to_jiffies(SUSPEND_TIMEOUT_MS))) {
++				dev_err(dev, "the graphics card still has work, not suspending\n");
++				return -EBUSY;
++			}
++			break;
++		}
++		msleep(SUSPEND_POLL_MS);
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops drm_sched_suspend_pm_ops = {
++	.prepare = pm_sleep_ptr(drm_sched_suspend_prepare),
++};
++
++static struct platform_driver drm_sched_suspend_driver = {
++	.driver = {
++		.name = "gpu_sched",
++		.pm = pm_sleep_ptr(&drm_sched_suspend_pm_ops),
++	},
++};
++
++int __init drm_sched_suspend_init(void)
++{
++	int ret = platform_driver_register(&drm_sched_suspend_driver);
++
++	if (ret)
++		return ret;
++
++	suspend_device = platform_device_register_simple("gpu_sched",
++							 PLATFORM_DEVID_NONE,
++							 NULL, 0);
++	if (IS_ERR(suspend_device)) {
++		platform_driver_unregister(&drm_sched_suspend_driver);
++		return PTR_ERR(suspend_device);
++	}
++
++	return 0;
++}
++
++void __exit drm_sched_suspend_fini(void)
++{
++	platform_device_unregister(suspend_device);
++	platform_driver_unregister(&drm_sched_suspend_driver);
++}
++
++/**
++ * drm_sched_suspend_add - finish the jobs of a scheduler before a suspend
++ * @suspend: entry for the scheduler
++ * @sched: scheduler instance, which is ready to use
++ */
++void drm_sched_suspend_add(struct drm_sched_suspend *suspend,
++			   struct drm_gpu_scheduler *sched)
++{
++	guard(mutex)(&suspend_lock);
++
++	suspend->sched = sched;
++	list_add_tail(&suspend->node, &suspend_list);
++}
++
++/**
++ * drm_sched_suspend_remove - forget about a scheduler that is torn down
++ * @suspend: entry for the scheduler
++ */
++void drm_sched_suspend_remove(struct drm_sched_suspend *suspend)
++{
++	guard(mutex)(&suspend_lock);
++
++	list_del(&suspend->node);
++}
+diff --git a/drivers/gpu/drm/scheduler/sched_suspend.h b/drivers/gpu/drm/scheduler/sched_suspend.h
+new file mode 100644
+index 0000000..544512a
+--- /dev/null
++++ b/drivers/gpu/drm/scheduler/sched_suspend.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Galih Tama <galpt@v.recipes> */
++
++#ifndef _DRM_SCHED_SUSPEND_H_
++#define _DRM_SCHED_SUSPEND_H_
++
++#include <linux/list.h>
++
++struct drm_gpu_scheduler;
++
++/**
++ * struct drm_sched_suspend - a scheduler that has to finish before a suspend
++ * @node: entry in the list of all schedulers
++ * @sched: the scheduler
++ */
++struct drm_sched_suspend {
++	struct list_head		node;
++	struct drm_gpu_scheduler	*sched;
++};
++
++int drm_sched_suspend_init(void);
++void drm_sched_suspend_fini(void);
++
++void drm_sched_suspend_add(struct drm_sched_suspend *suspend,
++			   struct drm_gpu_scheduler *sched);
++void drm_sched_suspend_remove(struct drm_sched_suspend *suspend);
++
++#endif

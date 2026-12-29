@@ -208,8 +208,8 @@ drm_show_verdict() {
     running=$(drm_running_version)
     case $(drm_state) in
     complete)
-        if [[ -n $running ]]; then say "Flow is installed and running."
-        else say "Flow is installed. It starts with the next restart of the computer."; fi ;;
+        if [[ $running == "$DRM_VERSION" ]]; then say "Flow is installed and running."
+        else say "Flow $DRM_VERSION is installed. It starts with the next restart of the computer."; fi ;;
     partial)
         if [[ ${#DRM_KERNELS[@]} -eq 0 ]]; then say "Flow is installed, but there is no kernel left that it supports. Run uninstall to remove it."
         else say "Flow is only installed in part, or in another version. Run install to complete it, or uninstall to remove it."; fi ;;

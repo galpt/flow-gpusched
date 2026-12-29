@@ -19,9 +19,6 @@ Proyek ini adalah saudara dari [flow-cpusched-mi4ag](https://github.com/galpt/fl
 > [!NOTE]
 > Patch ini diuji pada **dua kartu grafis** di satu laptop, yaitu GeForce RTX 3050 Laptop GPU dan AMD Radeon 680M. Hal-hal yang diuji dijelaskan di [Verifikasi](#verifikasi).
 
-> [!WARNING]
-> Tutup game dan program lain yang banyak menggambar sebelum men-suspend komputer dengan kartu grafis AMD. Sebuah laptop macet ketika di-suspend saat program seperti itu menggambar di chip AMD-nya, dan harus dimatikan secara paksa. Hal ini juga terjadi dengan kebijakan penjadwalan bawaan. Dengan hanya desktop yang terbuka, laptop tidur dan bangun secara normal dengan flow.
-
 > [!IMPORTANT]
 > Hindari memperbarui driver NVIDIA setelah flow dipasang di dalamnya. Pembaruan mengganti driver yang sudah di-patch dengan driver aslinya. Lihat [Pembaruan driver](#pembaruan-driver).
 
@@ -124,9 +121,9 @@ Installed driver:  620.85.02, built by DKMS
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
-Running scheduler:   with flow 5.3.19-r1, turned on, used by amdgpu
+Running scheduler:   with flow 5.3.19-r2, turned on, used by amdgpu
 Installed scheduler:
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 ```
 
@@ -207,13 +204,15 @@ Program yang mengirim pekerjaan bagi penjadwal ini sama seperti sebuah task bagi
 
 Sebuah pekerjaan selalu dikirim jika kartu grafis tidak punya pekerjaan, sehingga kartu grafis tidak menganggur selama masih ada pekerjaan. Pekerjaan dari kernel sendiri tetap pada urutannya. Flow adalah kebijakan baru di penjadwal ini, di samping kebijakan yang sudah ada.
 
+Sebelum suspend, `amdgpu` menunggu pekerjaan yang sudah berada di kartu grafis, tetapi tidak menunggu pekerjaan yang masih mengantre di penjadwal. Pekerjaan itu bisa sampai ke kartu grafis ketika kartu itu sedang dimatikan. Karena itu, flow membuat penjadwal menyelesaikan semua pekerjaan yang mengantre terlebih dahulu, setelah program-program dihentikan, dan sebelum perangkat apa pun di-suspend. Hal ini juga berlaku ketika kebijakan lain dipilih. Jika kartu grafis masih memiliki pekerjaan setelah 10 detik, suspend dibatalkan, dan komputer tetap menyala.
+
 Driver `xe` dan `nouveau` memakai penjadwal tersendiri untuk setiap program, sehingga flow tidak bisa berbuat banyak di sana. Driver `i915` tidak memakai penjadwal ini.
 
 ### Cara kernel di-patch
 
 `patches/nvidia` berisi satu patch untuk setiap versi driver yang didukung. Di dalam patch ini, flow berada di berkas-berkasnya sendiri, `flow_calc.h` untuk rumus, `flow_policy.c` untuk keputusan, dan `kernel_graphics_flow.c` untuk hubungannya dengan driver.
 
-`patches/linux` berisi satu patch untuk setiap seri Linux yang didukung, dan `sources` berisi berkas-berkas penjadwal yang di-patch, seperti yang diterbitkan bersama Linux 7.3.11 dan 7.4. Flow berada di `sched_flow_calc.h` untuk rumus, dan `sched_flow.c` untuk keputusan. Struktur data yang dipakai bersama oleh driver dan penjadwal tetap sama, sehingga hanya penjadwalnya yang perlu dibangun, bukan seluruh kernel. Pembangunan berhenti jika struktur di sebuah kernel berbeda.
+`patches/linux` berisi satu patch untuk setiap seri Linux yang didukung, dan `sources` berisi berkas-berkas penjadwal yang di-patch, seperti yang diterbitkan bersama Linux 7.3.11 dan 7.4. Flow berada di `sched_flow_calc.h` untuk rumus, `sched_flow.c` untuk keputusan, dan `sched_suspend.c` untuk pekerjaan sebelum suspend. Struktur data yang dipakai bersama oleh driver dan penjadwal tetap sama, sehingga hanya penjadwalnya yang perlu dibangun, bukan seluruh kernel. Pembangunan berhenti jika struktur di sebuah kernel berbeda.
 
 Skrip tidak mengubah kode sumber di dalam paket driver NVIDIA. Apa yang ditambahkannya bergantung pada cara distribusi membangun driver:
 
@@ -234,18 +233,18 @@ Hal-hal berikut diperiksa pada laptop dengan GeForce RTX 3050 Laptop GPU, AMD Ra
 - Log kernel tidak berisi kesalahan dari flow atau kartu grafis dalam pengujian ini.
 - Bagian yang mengambil keputusan untuk driver NVIDIA lulus 7,2 juta langkah acak di komputer tanpa kartu grafis, di mana memori habis dan panggilan ke firmware gagal secara acak.
 
-Penjadwal GPU milik Linux juga diuji di mesin virtual dengan kartu grafis tiruan. Pengujian milik kernel sendiri untuk penjadwal ini lulus di Linux 7.3.9 dan 7.4, dan program-program yang datang, pergi, dan dihentikan secara acak tidak kehilangan satu pekerjaan pun. Pemeriksaan memori dan penguncian milik kernel tidak melaporkan apa pun tentang flow. Salah satu pengujian milik kernel memiliki kesalahan memori di Linux 7.3.9, dengan maupun tanpa flow. Modul untuk paket Linux 7.4-rc7 dari CachyOS juga berjalan di sana.
+Penjadwal GPU milik Linux juga diuji di mesin virtual dengan kartu grafis tiruan. Pengujian milik kernel sendiri untuk penjadwal ini lulus di Linux 7.3.9 dan 7.4, dan program-program yang datang, pergi, dan dihentikan secara acak tidak kehilangan satu pekerjaan pun. Pemeriksaan memori dan penguncian milik kernel tidak melaporkan apa pun tentang flow. Salah satu pengujian milik kernel memiliki kesalahan memori di keduanya, dengan maupun tanpa flow. Modul untuk paket Linux 7.4-rc7 dari CachyOS juga berjalan di sana.
 
 Skrip diuji di dalam container dengan Arch Linux, Fedora 44, Ubuntu 24.04, dan Ubuntu 26.04. Di sana, kedua bagian dibangun dan dipasang dengan flow lalu dicopot lagi sejauh distribusi itu didukung, dan semua berkas sama seperti semula sesudahnya. Pembangunan yang gagal, pemasangan yang terputus, pembaruan driver, dan kernel baru juga dicoba, meskipun tidak di setiap distribusi. Hasil pembangunan di sana tidak dijalankan pada kartu grafis.
 
-Dengan flow di penjadwal GPU milik Linux, laptop tidur dan bangun secara normal satu kali dengan hanya desktop yang terbuka, dan waktu tunggunya tetap sama sesudahnya. Laptop tidak bangun kembali dari suspend ketika program-program dengan 4, 12, dan 100 ms per gambar menggambar di chip AMD. Hal yang sama terjadi dengan kebijakan bawaan dari penjadwal yang sudah di-patch, `gpu_sched.sched_policy=1`, sehingga keputusan flow bukan penyebabnya. Penjadwal tanpa patch belum diuji dengan cara ini.
+Dengan flow 5.3.19-r2 di penjadwal GPU milik Linux, laptop tidur dan bangun secara normal empat kali dari empat percobaan ketika program-program dengan 4, 12, dan 100 ms per gambar membuat chip AMD sibuk sepenuhnya. Program-program itu tetap berjalan sesudahnya, dan waktu tunggunya tetap sama. Dengan rilis sebelumnya, 5.3.19-r1, laptop tidak bangun kembali dari pengujian yang sama, baik dengan flow maupun dengan kebijakan bawaan dari penjadwal yang sudah di-patch, `gpu_sched.sched_policy=1`. Penjadwal tanpa patch belum diuji dengan cara ini. Di mesin virtual, tanpa perubahan ini ada pekerjaan yang sampai ke kartu tiruan ketika kartu itu sudah dimatikan, dan dengan perubahan ini tidak ada.
 
 Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan CUDA, dan driver selain `amdgpu` belum diuji.
 
 ## Keterbatasan
 
 - Patch ini baru dipakai dengan dua kartu grafis.
-- Komputer bisa macet ketika di-suspend saat program-program banyak menggambar di kartu grafis AMD. Flow tidak mencegah hal ini.
+- Suspend pada komputer yang kartu grafis AMD-nya sedang sibuk baru diuji di satu laptop. Tanpa flow, atau dengan 5.3.19-r1, lebih aman menutup game dan program lain yang banyak menggambar sebelum suspend.
 - Flow tidak bisa memendekkan satu langkah gambar yang tidak diinterupsi oleh kartu grafis. Pada penjadwal GPU milik Linux, langkah itu adalah satu pekerjaan utuh. Karena itu, di samping program yang berat, gambar dari program ringan tetap bisa terlambat.
 - Pada kartu NVIDIA, program yang memiliki lebih dari satu detik pekerjaan yang menunggu ketika komputer di-suspend bisa dimatikan sesudahnya.
 - Pada kartu NVIDIA, program yang mengizinkan interupsi untuk dirinya sendiri, tanpa memilih gilirannya, bisa mendapat pengaturan itu dua kali. Dalam pengujian dengan program yang memilih keduanya, versi sebelumnya membuat program semacam itu macet ketika ditutup.

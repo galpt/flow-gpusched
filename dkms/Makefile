@@ -20,7 +20,7 @@ $(error The GPU scheduler of this kernel differs from the one in Linux $(VERSION
 endif
 
 obj-m := gpu-sched.o
-gpu-sched-y := $(addprefix $(sched)/,sched_main.o sched_fence.o sched_entity.o sched_rq.o sched_flow.o)
+gpu-sched-y := $(addprefix $(sched)/,sched_main.o sched_fence.o sched_entity.o sched_rq.o sched_flow.o sched_suspend.o)
 
 # The header with the trace points finds itself through a path from include/drm.
 ccflags-y := -I$(src)/$(tree)/include/drm

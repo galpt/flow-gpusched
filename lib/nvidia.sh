@@ -216,8 +216,8 @@ show_verdict() {
     running=$(running_flow)
     case $(nvidia_state) in
     complete)
-        if [[ -n $running ]]; then say "Flow is installed and running."
-        else say "Flow is installed. It starts with the next restart of the computer."; fi ;;
+        if [[ ${running%% *} == "$FLOW_VERSION" ]]; then say "Flow is installed and running."
+        else say "Flow $FLOW_VERSION is installed. It starts with the next restart of the computer."; fi ;;
     partial)
         if [[ -z $(kernels_with_flow) ]]; then
             say "Flow was installed, but the driver does not contain it, because it was updated since or the installation was interrupted."

@@ -19,9 +19,6 @@ The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-
 > [!NOTE]
 > The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
-> [!WARNING]
-> Close games and other programs that draw a lot before suspending a computer with an AMD graphics card. A laptop froze when it was suspended while such programs drew on its AMD chip, and had to be forced off. This also happened with the default scheduling policy. With only the desktop open, the laptop slept and woke up normally with flow.
-
 > [!IMPORTANT]
 > Avoid updating the NVIDIA driver once flow is installed in it. An update replaces the patched driver with the original one. See [Driver updates](#driver-updates).
 
@@ -124,9 +121,9 @@ Installed driver:  620.85.02, built by DKMS
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
-Running scheduler:   with flow 5.3.19-r1, turned on, used by amdgpu
+Running scheduler:   with flow 5.3.19-r2, turned on, used by amdgpu
 Installed scheduler:
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 ```
 
@@ -207,13 +204,15 @@ A program that sends jobs is to this scheduler what a task is to a CPU. Flow cha
 
 A job is always sent if the card has none, so the card does not idle while there is work. Jobs of the kernel itself keep their order. Flow is a new policy of the scheduler, next to the ones that it has.
 
+Before a suspend, `amdgpu` waits for the jobs that are on the card, but not for those that still wait in the scheduler. These can reach the card while it is being switched off. Flow therefore lets the scheduler finish all waiting jobs first, after the programs have been stopped, and before any device is suspended. This also applies when another policy is selected. If the card still has work after 10 seconds, the suspend is cancelled, and the computer stays on.
+
 The drivers `xe` and `nouveau` use a scheduler of their own for each program, so flow can do little there. The driver `i915` does not use this scheduler.
 
 ### How the kernel is patched
 
 `patches/nvidia` has a patch for each supported version of the driver. In these patches, flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver.
 
-`patches/linux` has a patch for each supported series of Linux, and `sources` has the files of the scheduler that it applies to, as they were published with Linux 7.3.11 and 7.4. Flow is in `sched_flow_calc.h` for the formulas, and `sched_flow.c` for the decisions. The structures that drivers share with the scheduler stay the same, so only the scheduler has to be built, and not the whole kernel. The build stops if a kernel has different ones.
+`patches/linux` has a patch for each supported series of Linux, and `sources` has the files of the scheduler that it applies to, as they were published with Linux 7.3.11 and 7.4. Flow is in `sched_flow_calc.h` for the formulas, `sched_flow.c` for the decisions, and `sched_suspend.c` for the work before a suspend. The structures that drivers share with the scheduler stay the same, so only the scheduler has to be built, and not the whole kernel. The build stops if a kernel has different ones.
 
 The script does not change the source in the NVIDIA driver package. What it adds depends on how the distribution builds the driver:
 
@@ -234,18 +233,18 @@ The following was checked on a laptop with a GeForce RTX 3050 Laptop GPU, an AMD
 - The kernel log had no error from flow or the graphics cards in these tests.
 - The decisions for the NVIDIA driver passed 7.2 million random steps on a computer without a graphics card, in which memory ran out and calls to the firmware failed at random.
 
-The GPU scheduler of Linux was also tested in virtual machines with a simulated graphics card. The kernel's own tests for it passed on Linux 7.3.9 and 7.4, and programs that came, went, and were killed at random lost no job. The checks of the kernel for memory and locks reported nothing about flow. One of the kernel's own tests has a memory error on Linux 7.3.9, with and without flow. The modules for CachyOS's packages of Linux 7.4-rc7 ran there as well.
+The GPU scheduler of Linux was also tested in virtual machines with a simulated graphics card. The kernel's own tests for it passed on Linux 7.3.9 and 7.4, and programs that came, went, and were killed at random lost no job. The checks of the kernel for memory and locks reported nothing about flow. One of the kernel's own tests has a memory error on both, with and without flow. The modules for CachyOS's packages of Linux 7.4-rc7 ran there as well.
 
 The script was tested in containers with Arch Linux, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. What was built there was not started on a graphics card.
 
-With flow in the GPU scheduler of Linux, the laptop slept and woke up normally once with only the desktop open, and the waits were the same afterwards. It did not wake up from a suspend while programs of 4, 12, and 100 ms per picture drew on the AMD chip. The same happened with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`, so the decisions of flow are not the cause. The scheduler without the patch has not been tested in this way.
+With flow 5.3.19-r2 in the GPU scheduler of Linux, the laptop slept and woke up normally four times out of four while programs of 4, 12, and 100 ms per picture kept the AMD chip fully busy. The programs continued afterwards, and the waits were the same. With the release before it, 5.3.19-r1, the laptop did not wake up from the same test, neither with flow nor with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`. The scheduler without the patch has not been tested in this way. In the virtual machines, jobs reached the simulated card while it was switched off without this change, and none did with it.
 
 Hibernation, computers with several NVIDIA cards, programs that compute with CUDA, and other drivers than `amdgpu` have not been tested.
 
 ## Limitations
 
 - The patches have only been used with two graphics cards.
-- A computer can freeze when it is suspended while programs draw a lot on an AMD graphics card. Flow does not prevent this.
+- The suspend of a computer whose AMD graphics card is busy has only been tested on one laptop. Without flow, or with 5.3.19-r1, it is safer to close games and other programs that draw a lot before a suspend.
 - Flow cannot shorten a step of a picture that the card does not interrupt. With the GPU scheduler of Linux, that is a whole job. Next to heavy programs, pictures of a light program can therefore still be late.
 - On an NVIDIA card, a program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.
 - On an NVIDIA card, a program that allows interruptions for itself, without choosing its turns, can get the setting twice. In tests with programs that chose both, an earlier version made such programs hang when they were closed.
