@@ -2,75 +2,27 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# What the parts of flow-gpusched.sh share: messages, checks, and the choice of
-# the backend. A backend knows one tool that builds the driver, and has these
-# functions, each with the name of the tool in front:
+# What the parts of flow-gpusched.sh share. A part is something in the kernel that
+# schedules graphics cards. It has these functions, each with its name in front:
 #
-#   present         whether this tool builds the driver here
-#   version         the version of the driver
-#   describe        the name of the tool, for people
-#   is_open         whether it builds the open driver
-#   is_set_up       whether the tool will build flow into the driver
-#   kernels         the kernels that it built the driver for, and still can
-#   prepare WORK    get everything ready in a directory, without a change elsewhere
-#   set_up WORK     make the tool build flow into the driver
-#   remove          make the tool build the original driver
-#   rebuild KERNEL  build and install the driver for a kernel
+#   title           its name, for people
+#   find            look at what this computer has
+#   applies         whether this computer uses it
+#   check           whether flow can be added to it here, with the reason if not
+#   plan            what an installation does
+#   state           complete, partial, or none
+#   install WORK    add flow, or leave everything as it was
+#   uninstall       remove flow
+#   show            what is running and what is installed
 
-readonly BACKENDS=(dkms akmods)
-readonly STORE=/usr/src/flow-gpusched
-readonly PATCHES=$HERE/patches/nvidia
+readonly PARTS=(nvidia drm)
+readonly ISSUES=https://github.com/galpt/flow-gpusched/issues
 
-BACKEND=
-DRIVER_VERSION=
 WORK=
-FLOW_VERSION=
-KERNELS=()
 
 say() { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
-
-backend() {
-    local function=$1
-    shift
-    "${BACKEND}_$function" "$@"
-}
-
-find_driver() {
-    local name
-    for name in "${BACKENDS[@]}"; do
-        if "${name}_present"; then
-            BACKEND=$name
-            DRIVER_VERSION=$(backend version)
-            break
-        fi
-    done
-    [[ -n $DRIVER_VERSION ]] || DRIVER_VERSION=$(other_driver_version)
-    FLOW_VERSION=$(flow_version_of "$(patch_file)")
-}
-
-# A driver can also come ready-built, or from a package with a name of its own, as
-# on Debian.
-other_driver_version() {
-    modinfo -F version nvidia 2>/dev/null ||
-        dkms status 2>/dev/null | sed -nE 's#^nvidia[a-z-]*/([0-9.]+).*#\1#p' | sort -V | tail -n 1
-}
-
-patch_file() {
-    [[ -n $DRIVER_VERSION && -f $PATCHES/$DRIVER_VERSION.patch ]] && printf '%s' "$PATCHES/$DRIVER_VERSION.patch"
-}
-
-supported_versions() {
-    local file
-    for file in "$PATCHES"/*.patch; do
-        basename "$file" .patch
-    done | paste -sd ' '
-}
-
-flow_version_of() {
-    [[ -n $1 ]] && sed -n 's/^+#define NV_FLOW_VERSION "\(.*\)"$/\1/p' "$1" | head -n 1
-}
 
 need_root() {
     [[ $EUID -eq 0 ]] || die "This needs root. Please run: sudo ./flow-gpusched.sh $1"
@@ -111,28 +63,6 @@ check_system() {
     [[ ! -e /run/ostree-booted ]] || die "Systems with a read-only image, such as Fedora Silverblue and Bazzite, are not supported."
 }
 
-check_driver() {
-    [[ -n $DRIVER_VERSION ]] || die "No NVIDIA driver was found. Please install it first. $(package_advice)"
-    [[ -n $(patch_file) ]] ||
-        die "The NVIDIA driver $DRIVER_VERSION is not supported yet, only $(supported_versions). Please open an issue to ask for it: https://github.com/galpt/flow-gpusched/issues"
-    [[ -n $BACKEND ]] || die "Flow cannot be added to the package that this NVIDIA driver came from. $(package_advice)"
-    backend is_open || die "This is NVIDIA's closed driver. Flow needs the open one. $(package_advice)"
-    [[ ${#KERNELS[@]} -gt 0 ]] || die "The driver was not built for any kernel yet. Please install the headers of your kernel first."
-}
-
-# Which package has a driver that flow can be added to
-package_advice() {
-    local ID='' ID_LIKE=''
-    # shellcheck source=/dev/null
-    [[ -r /etc/os-release ]] && source /etc/os-release
-    case " $ID $ID_LIKE " in
-    *" arch "*) printf 'The package to use is nvidia-open-dkms.' ;;
-    *" fedora "*) printf 'The package to use is akmod-nvidia from RPM Fusion.' ;;
-    *" ubuntu "*) printf 'The package to use is nvidia-dkms-%s-open.' "${DRIVER_VERSION%%.*}" ;;
-    *) printf 'The package to use is one that builds the open driver with DKMS.' ;;
-    esac
-}
-
 # The driver can also be in the image that the computer starts from.
 refresh_initramfs() {
     local command
@@ -148,4 +78,14 @@ refresh_initramfs() {
     "${command[@]}" >/dev/null || warn "${command[*]} reported a problem. Please check it before you restart."
 }
 
-remove_store() { rm -rf "${STORE:?}"; }
+# The kernels that have a module as a file, whoever built it
+kernels_with_module() {
+    local directory kernel file
+    for directory in /lib/modules/*/; do
+        kernel=$(basename "$directory")
+        file=$(modinfo -k "$kernel" -n "$1" 2>/dev/null) && [[ $file == /* ]] && printf '%s\n' "$kernel"
+    done
+}
+
+# The version of flow in the module of a kernel, or nothing
+flow_in_module() { modinfo -k "$2" -F flow_gpusched "$1" 2>/dev/null; }

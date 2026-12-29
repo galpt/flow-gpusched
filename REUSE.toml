@@ -11,6 +11,26 @@ SPDX-License-Identifier = "GPL-2.0-only AND MIT"
 precedence = "override"
 
 [[annotations]]
+path = "patches/linux/*.patch"
+SPDX-FileCopyrightText = [
+    "Copyright (c) 2026 Galih Tama <galpt@v.recipes>",
+    "Copyright 2015-2017 Advanced Micro Devices, Inc.",
+    "Copyright (c) 2025 Valve Corporation",
+]
+SPDX-License-Identifier = "GPL-2.0-only AND MIT"
+precedence = "override"
+
+# Files of Linux, as they were published. Their own notices tell the same.
+[[annotations]]
+path = "sources/**"
+SPDX-FileCopyrightText = [
+    "Copyright 2015-2017 Advanced Micro Devices, Inc.",
+    "Copyright (c) 2025 Valve Corporation",
+]
+SPDX-License-Identifier = "MIT"
+precedence = "override"
+
+[[annotations]]
 path = ["README*.md", "COPYRIGHT.md", "REUSE.toml", "patches/nvidia/SHA256SUMS", ".github/**"]
 SPDX-FileCopyrightText = "Copyright (c) 2026 Galih Tama <galpt@v.recipes>"
 SPDX-License-Identifier = "GPL-2.0-only"

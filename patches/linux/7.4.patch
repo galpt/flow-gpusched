@@ -1,0 +1,939 @@
+diff --git a/drivers/gpu/drm/scheduler/Makefile b/drivers/gpu/drm/scheduler/Makefile
+index 74e75ef..5ab447f 100644
+--- a/drivers/gpu/drm/scheduler/Makefile
++++ b/drivers/gpu/drm/scheduler/Makefile
+@@ -20,7 +20,7 @@
+ # OTHER DEALINGS IN THE SOFTWARE.
+ #
+ #
+-gpu-sched-y := sched_main.o sched_fence.o sched_entity.o sched_rq.o
++gpu-sched-y := sched_main.o sched_fence.o sched_entity.o sched_rq.o sched_flow.o
+ 
+ obj-$(CONFIG_DRM_SCHED) += gpu-sched.o
+ 
+diff --git a/drivers/gpu/drm/scheduler/sched_flow.c b/drivers/gpu/drm/scheduler/sched_flow.c
+new file mode 100644
+index 0000000..3a75ae8
+--- /dev/null
++++ b/drivers/gpu/drm/scheduler/sched_flow.c
+@@ -0,0 +1,477 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (c) 2026 Galih Tama <galpt@v.recipes> */
++
++/**
++ * DOC: Flow
++ *
++ * This policy decides after flow, a CPU scheduler. An entity is to the hardware
++ * what a task is to a CPU. It wakes up when it gets a job after all of its jobs
++ * were finished, and it sleeps once they are finished again. How long its jobs
++ * run in between is its burst.
++ *
++ * The hardware runs jobs in the order in which it gets them, and does not stop
++ * one for another. What can be chosen is which job it gets next, and how many it
++ * gets in advance:
++ *
++ *  - An urgent entity, which is latency critical and only needs the hardware
++ *    briefly, goes first. The others go by their virtual deadline. One of them
++ *    gets its turn once urgent ones held them up for as long as the budget.
++ *  - While an urgent entity is active, the others may only send a job in advance
++ *    if the hardware has less than the shortest slice left to do. The same goes
++ *    for the entities that compute for long while one that does not is active.
++ *  - An entity that waited for too long goes first once in a while.
++ *
++ * A job can always be sent if the hardware has none, so the hardware never idles
++ * while there is work.
++ *
++ * All of this happens within a priority level. The levels are served strictly in
++ * their order, as with most policies, and that of the kernel stays in the order
++ * of submission.
++ */
++
++#include <linux/module.h>
++
++#include <drm/gpu_scheduler.h>
++
++#include "sched_internal.h"
++
++/* An entity that was active within this time competes with the others. */
++#define FLOW_ACTIVE_NS		(10 * FLOW_PERIOD_NS)
++
++/* An entity with work that was not active within this time waited for too long. */
++#define FLOW_OVERDUE_NS		FLOW_BURST_MAX_NS
++
++/* The version of scx_flow that this follows, and the release of flow for it */
++#define DRM_SCHED_FLOW_VERSION "5.3.19-r1"
++
++MODULE_VERSION("flow-" DRM_SCHED_FLOW_VERSION);
++MODULE_INFO(flow_gpusched, DRM_SCHED_FLOW_VERSION);
++
++/* What is known about an entity that provides a job */
++struct drm_sched_flow_candidate {
++	struct drm_sched_entity	*entity;
++	u64			deadline;
++	bool			urgent;
++	bool			long_burst;
++	bool			overdue;
++};
++
++/* Zero stands for never. */
++static bool drm_sched_flow_is_within(u64 time, u64 span, u64 now)
++{
++	return time && time + span > now;
++}
++
++static bool drm_sched_flow_is_recent(u64 time, u64 now)
++{
++	return drm_sched_flow_is_within(time, FLOW_ACTIVE_NS, now);
++}
++
++/* Zero if no job of the entity is finished yet */
++static u64 drm_sched_flow_expected_job(struct drm_sched_entity_stats *stats)
++{
++	return (u64)ewma_drm_sched_avgtime_read(&stats->avg_job_us) * NSEC_PER_USEC;
++}
++
++static u64 drm_sched_flow_job_cost(struct drm_sched_entity_stats *stats)
++{
++	return flow_cost(&stats->flow.state, drm_sched_flow_expected_job(stats));
++}
++
++static void drm_sched_flow_advance_clock(struct drm_sched_flow *flow, u64 vtime)
++{
++	lockdep_assert_held(&flow->lock);
++
++	if ((s64)(vtime - flow->clock) > 0)
++		flow->clock = vtime;
++}
++
++/*
++ * The virtual time only changes when the entity wakes up or had a job finished,
++ * so one that waits is due sooner than those that keep running. A job is only
++ * charged for once it is finished. Until then, it counts with the time that it
++ * is expected to take, so that an entity does not get to send several jobs for
++ * the price of one.
++ */
++static u64 drm_sched_flow_deadline(struct drm_sched_entity_stats *stats)
++{
++	const struct flow_state *state = &stats->flow.state;
++
++	lockdep_assert_held(&stats->lock);
++
++	return state->vtime + drm_sched_flow_job_cost(stats) * stats->flow.ahead +
++	       flow_deadline_offset(state);
++}
++
++/* Take the score of an entity that woke up into those of the period. */
++static void drm_sched_flow_note_score(struct drm_sched_flow *flow, u32 lat_cri,
++				      u64 now)
++{
++	typeof(flow->scores) *scores = &flow->scores;
++
++	lockdep_assert_held(&flow->lock);
++
++	if (scores->count && now - scores->start >= FLOW_PERIOD_NS) {
++		scores->avg = flow_average(scores->avg,
++					   scores->sum / scores->count);
++		scores->max = flow_average(scores->max, scores->top);
++		scores->bar = flow_urgent_bar(scores->avg, scores->max);
++		scores->sum = 0;
++		scores->count = 0;
++		scores->top = 0;
++	}
++	if (!scores->count)
++		scores->start = now;
++	scores->sum += lat_cri;
++	scores->count++;
++	scores->top = max(scores->top, lat_cri);
++}
++
++static void drm_sched_flow_note_activity(struct drm_sched_flow *flow,
++					 struct drm_sched_flow_task *task, u64 now)
++{
++	lockdep_assert_held(&flow->lock);
++
++	task->active = now;
++	if (task->urgent)
++		flow->urgent_at = now;
++	if (!flow_computes_long(&task->state))
++		flow->brief_at = now;
++}
++
++/*
++ * An entity is urgent if it runs briefly, sleeps often, and is either due before
++ * the average of the others or among the most latency critical ones. All urgent
++ * ones together may only hold up the others for as long as the budget.
++ */
++static bool drm_sched_flow_is_urgent(struct drm_sched_flow *flow,
++				     struct drm_sched_rq *rq,
++				     struct drm_sched_entity *entity, u64 now)
++{
++	struct drm_sched_entity_stats *stats = entity->stats;
++	struct drm_sched_entity *other;
++	u64 deadline, total;
++	u32 lat_cri;
++	s64 lag = 0;
++	bool brief;
++
++	lockdep_assert_held(&rq->lock);
++
++	spin_lock(&stats->lock);
++	brief = flow_is_short_sleeper(&stats->flow.state);
++	total = flow_expected_burst(&stats->flow.state);
++	lat_cri = stats->flow.state.lat_cri;
++	deadline = drm_sched_flow_deadline(stats);
++	spin_unlock(&stats->lock);
++
++	if (!brief)
++		return false;
++
++	list_for_each_entry(other, &rq->entities, list) {
++		if (other == entity)
++			continue;
++
++		stats = other->stats;
++		spin_lock(&stats->lock);
++		if (stats->flow.state.lat_cri &&
++		    drm_sched_flow_is_recent(stats->flow.active, now)) {
++			lag += (s64)(deadline - drm_sched_flow_deadline(stats));
++			if (stats->flow.urgent)
++				total += flow_expected_burst(&stats->flow.state);
++		}
++		spin_unlock(&stats->lock);
++	}
++
++	return total <= FLOW_BUDGET_NS &&
++	       (lag < 0 || flow_reaches_bar(lat_cri, flow->scores.bar));
++}
++
++static void drm_sched_flow_wake_up(struct drm_sched_flow *flow,
++				   struct drm_sched_rq *rq,
++				   struct drm_sched_entity *entity, u64 now)
++{
++	struct drm_sched_entity_stats *stats = entity->stats;
++	struct flow_state *state = &stats->flow.state;
++	bool urgent;
++
++	spin_lock(&stats->lock);
++	if (state->lat_cri && stats->flow.slept)
++		flow_end_burst(state, stats->flow.slept);
++	else
++		state->vtime = flow->clock;
++	state->burst = 0;
++	state->vtime = flow_clamp_vtime(state->vtime, flow->clock,
++					drm_sched_flow_job_cost(stats));
++	state->lat_cri = flow_calc_lat_cri(state);
++	drm_sched_flow_note_score(flow, state->lat_cri, now);
++	stats->flow.woken = false;
++	stats->flow.urgent = false;
++	spin_unlock(&stats->lock);
++
++	urgent = drm_sched_flow_is_urgent(flow, rq, entity, now);
++
++	spin_lock(&stats->lock);
++	stats->flow.urgent = urgent;
++	drm_sched_flow_note_activity(flow, &stats->flow, now);
++	spin_unlock(&stats->lock);
++}
++
++/*
++ * The clock follows short bursts. When every entity with work computes for long,
++ * it goes on with the one that is behind the others.
++ */
++static void drm_sched_flow_unfreeze_clock(struct drm_sched_flow *flow,
++					  struct drm_sched_rq *rq)
++{
++	struct drm_sched_entity *entity;
++	bool found = false;
++	u64 first = 0;
++
++	list_for_each_entry(entity, &rq->entities, list) {
++		struct drm_sched_entity_stats *stats = entity->stats;
++		const struct drm_sched_flow_task *task = &stats->flow;
++
++		spin_lock(&stats->lock);
++		if (task->state.lat_cri && !task->woken &&
++		    (task->ahead || spsc_queue_count(&entity->job_queue)) &&
++		    (!found || (s64)(task->state.vtime - first) < 0)) {
++			first = task->state.vtime;
++			found = true;
++		}
++		spin_unlock(&stats->lock);
++	}
++
++	if (found)
++		drm_sched_flow_advance_clock(flow, first);
++}
++
++/*
++ * Count the jobs that each entity has on the hardware. The jobs are looked up
++ * instead of being counted on the way, as a reset of the hardware drops some.
++ */
++static void drm_sched_flow_count_ahead(struct drm_gpu_scheduler *sched,
++				       struct drm_sched_rq *rq)
++{
++	struct drm_sched_entity *entity;
++	struct drm_sched_job *job;
++
++	list_for_each_entry(entity, &rq->entities, list) {
++		spin_lock(&entity->stats->lock);
++		entity->stats->flow.ahead = 0;
++		spin_unlock(&entity->stats->lock);
++	}
++
++	spin_lock(&sched->job_list_lock);
++	list_for_each_entry(job, &sched->pending_list, list) {
++		spin_lock(&job->entity_stats->lock);
++		job->entity_stats->flow.ahead++;
++		spin_unlock(&job->entity_stats->lock);
++	}
++	spin_unlock(&sched->job_list_lock);
++}
++
++/* Whether the hardware has at least the shortest slice left to do */
++static bool drm_sched_flow_is_supplied(struct drm_gpu_scheduler *sched)
++{
++	struct drm_sched_job *job;
++	bool supplied = false;
++	u64 left = 0;
++
++	spin_lock(&sched->job_list_lock);
++	list_for_each_entry(job, &sched->pending_list, list) {
++		u64 expected;
++
++		if (dma_fence_is_signaled(&job->s_fence->finished))
++			continue;
++
++		spin_lock(&job->entity_stats->lock);
++		expected = drm_sched_flow_expected_job(job->entity_stats);
++		spin_unlock(&job->entity_stats->lock);
++
++		left += expected;
++		if (!expected || left >= FLOW_SLICE_MIN_NS) {
++			supplied = true;
++			break;
++		}
++	}
++	spin_unlock(&sched->job_list_lock);
++
++	return supplied;
++}
++
++static bool drm_sched_flow_may_send(struct drm_gpu_scheduler *sched,
++				    struct drm_sched_flow *flow,
++				    const struct drm_sched_flow_candidate *next,
++				    u64 now)
++{
++	bool leaves_room = drm_sched_flow_is_recent(flow->urgent_at, now) ||
++			   (next->long_burst &&
++			    drm_sched_flow_is_recent(flow->brief_at, now));
++
++	return next->urgent || !leaves_room || !drm_sched_flow_is_supplied(sched);
++}
++
++static bool drm_sched_flow_goes_before(const struct drm_sched_flow *flow,
++				       const struct drm_sched_flow_candidate *a,
++				       const struct drm_sched_flow_candidate *b)
++{
++	if (!b->entity)
++		return true;
++	if (a->overdue != b->overdue)
++		return a->overdue;
++	if (a->urgent != b->urgent)
++		return a->urgent == (flow->held_up_ns < FLOW_BUDGET_NS);
++	return !a->overdue && (s64)(a->deadline - b->deadline) < 0;
++}
++
++void drm_sched_flow_init(struct drm_sched_flow *flow)
++{
++	spin_lock_init(&flow->lock);
++}
++
++/**
++ * drm_sched_flow_job_queued - an entity without waiting jobs got one
++ * @entity: scheduler entity
++ *
++ * The entity wakes up, unless it still has a job on the hardware. This is only
++ * noted here, as its last job may be finished but not accounted for yet.
++ */
++void drm_sched_flow_job_queued(struct drm_sched_entity *entity)
++{
++	struct drm_sched_entity_stats *stats = entity->stats;
++	struct dma_fence *last;
++	u64 slept = 0;
++
++	lockdep_assert_held(&entity->lock);
++
++	last = entity->last_scheduled;
++	if (last) {
++		if (!dma_fence_is_signaled(last))
++			return;
++		slept = ktime_to_ns(dma_fence_timestamp(last));
++	}
++
++	spin_lock(&stats->lock);
++	stats->flow.slept = slept;
++	stats->flow.woken = true;
++	spin_unlock(&stats->lock);
++}
++
++/**
++ * drm_sched_flow_job_done - account for a job that the hardware finished
++ * @sched: scheduler instance
++ * @job: the job, whose entity may be gone
++ * @duration: how long it ran
++ */
++void drm_sched_flow_job_done(struct drm_gpu_scheduler *sched,
++			     struct drm_sched_job *job, ktime_t duration)
++{
++	struct drm_sched_flow *flow = drm_sched_to_flow(sched);
++	struct drm_sched_entity_stats *stats = job->entity_stats;
++	struct flow_state *state = &stats->flow.state;
++	u64 ran = max_t(s64, ktime_to_ns(duration), 0);
++
++	spin_lock(&flow->lock);
++	spin_lock(&stats->lock);
++
++	/* Flow does not schedule the entities of the kernel. */
++	if (state->lat_cri) {
++		if (stats->flow.urgent)
++			flow->held_up_ns += ran;
++
++		flow_charge_run(state, ran);
++		state->vtime = flow_clamp_vtime(state->vtime, flow->clock,
++						drm_sched_flow_job_cost(stats));
++		if (!flow_is_long_burst(state->burst))
++			drm_sched_flow_advance_clock(flow, state->vtime);
++
++		if (state->burst >= FLOW_SLEEPER_BURST_NS)
++			stats->flow.urgent = false;
++		drm_sched_flow_note_activity(flow, &stats->flow, ktime_get_ns());
++	}
++
++	spin_unlock(&stats->lock);
++	spin_unlock(&flow->lock);
++}
++
++/**
++ * drm_sched_flow_select_entity - Select an entity which provides a job to run
++ * @sched: the gpu scheduler
++ * @rq: scheduler run queue to check
++ *
++ * Return: like drm_sched_rq_select_entity(). If the entity that is next may not
++ * send a job in advance, the scheduler tries again when a job is finished.
++ */
++struct drm_sched_entity *
++drm_sched_flow_select_entity(struct drm_gpu_scheduler *sched,
++			     struct drm_sched_rq *rq)
++{
++	struct drm_sched_flow *flow = drm_sched_to_flow(sched);
++	struct drm_sched_flow_candidate best = {};
++	u64 now = ktime_get_ns();
++	struct rb_node *rb;
++	bool may_rescue, held_up = false;
++
++	spin_lock(&rq->lock);
++	if (RB_EMPTY_ROOT(&rq->rb_tree_root.rb_root)) {
++		spin_unlock(&rq->lock);
++		return NULL;
++	}
++
++	spin_lock(&flow->lock);
++
++	may_rescue = !drm_sched_flow_is_within(flow->rescued_at,
++					       FLOW_OVERDUE_NS, now);
++	drm_sched_flow_count_ahead(sched, rq);
++	drm_sched_flow_unfreeze_clock(flow, rq);
++
++	/* Those that waited longer come first, which decides a draw. */
++	for (rb = rb_first_cached(&rq->rb_tree_root); rb; rb = rb_next(rb)) {
++		struct drm_sched_entity *entity =
++			rb_entry(rb, struct drm_sched_entity, rb_tree_node);
++		struct drm_sched_entity_stats *stats = entity->stats;
++		struct drm_sched_flow_candidate next = { .entity = entity };
++		bool woken;
++
++		if (!drm_sched_entity_is_ready(entity))
++			continue;
++
++		spin_lock(&stats->lock);
++		woken = stats->flow.woken || !stats->flow.state.lat_cri;
++		spin_unlock(&stats->lock);
++		if (woken)
++			drm_sched_flow_wake_up(flow, rq, entity, now);
++
++		spin_lock(&stats->lock);
++		next.deadline = drm_sched_flow_deadline(stats);
++		next.urgent = stats->flow.urgent;
++		next.long_burst = flow_computes_long(&stats->flow.state);
++		next.overdue = may_rescue && !stats->flow.ahead &&
++			       !drm_sched_flow_is_within(stats->flow.active,
++							 FLOW_OVERDUE_NS, now);
++		spin_unlock(&stats->lock);
++
++		if (!next.urgent)
++			held_up = true;
++		if (drm_sched_flow_goes_before(flow, &next, &best))
++			best = next;
++	}
++
++	if (best.entity) {
++		if (drm_sched_flow_may_send(sched, flow, &best, now) &&
++		    drm_sched_can_queue(sched, best.entity)) {
++			if (best.overdue)
++				flow->rescued_at = now;
++			if (!best.urgent || !held_up)
++				flow->held_up_ns = 0;
++			reinit_completion(&best.entity->entity_idle);
++		} else {
++			best.entity = ERR_PTR(-ENOSPC);
++		}
++	}
++
++	spin_unlock(&flow->lock);
++	spin_unlock(&rq->lock);
++
++	return best.entity;
++}
+diff --git a/drivers/gpu/drm/scheduler/sched_flow.h b/drivers/gpu/drm/scheduler/sched_flow.h
+new file mode 100644
+index 0000000..6e820bd
+--- /dev/null
++++ b/drivers/gpu/drm/scheduler/sched_flow.h
+@@ -0,0 +1,78 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Galih Tama <galpt@v.recipes> */
++
++#ifndef _DRM_SCHED_FLOW_H_
++#define _DRM_SCHED_FLOW_H_
++
++#include <linux/ktime.h>
++#include <linux/spinlock.h>
++#include <linux/types.h>
++
++#include "sched_flow_calc.h"
++
++struct drm_gpu_scheduler;
++struct drm_sched_entity;
++struct drm_sched_job;
++struct drm_sched_rq;
++
++/**
++ * struct drm_sched_flow_task - an entity as flow sees it
++ * @state: what the formulas work on
++ * @active: when it woke up or had a job finished, in ns
++ * @slept: when its last job was finished before it woke up, zero if it had none
++ * @ahead: jobs that were sent to the hardware and are not accounted for yet
++ * @woken: got a job after it slept, which is not taken into account yet
++ * @urgent: goes before the entities that are not urgent
++ *
++ * Protected by the lock of &struct drm_sched_entity_stats.
++ */
++struct drm_sched_flow_task {
++	struct flow_state	state;
++	u64			active;
++	u64			slept;
++	u32			ahead;
++	bool			woken;
++	bool			urgent;
++};
++
++/**
++ * struct drm_sched_flow - what flow knows about a scheduler
++ * @lock: protects the fields below. It is taken after the lock of a run queue
++ *        and before that of an entity.
++ * @clock: virtual time that the entities are held to
++ * @urgent_at: when an urgent entity was last active
++ * @brief_at: when an entity that does not compute for long was last active
++ * @rescued_at: when an entity last went first because it waited for too long
++ * @held_up_ns: how long urgent entities ran while others had to wait for them
++ * @scores: latency criticality of the entities that woke up lately
++ */
++struct drm_sched_flow {
++	spinlock_t	lock;
++	u64		clock;
++	u64		urgent_at;
++	u64		brief_at;
++	u64		rescued_at;
++	u64		held_up_ns;
++
++	struct {
++		u64	start;
++		u32	sum;
++		u32	count;
++		u32	top;
++		u32	avg;
++		u32	max;
++		u32	bar;
++	} scores;
++};
++
++void drm_sched_flow_init(struct drm_sched_flow *flow);
++
++void drm_sched_flow_job_queued(struct drm_sched_entity *entity);
++void drm_sched_flow_job_done(struct drm_gpu_scheduler *sched,
++			     struct drm_sched_job *job, ktime_t duration);
++
++struct drm_sched_entity *
++drm_sched_flow_select_entity(struct drm_gpu_scheduler *sched,
++			     struct drm_sched_rq *rq);
++
++#endif
+diff --git a/drivers/gpu/drm/scheduler/sched_flow_calc.h b/drivers/gpu/drm/scheduler/sched_flow_calc.h
+new file mode 100644
+index 0000000..21949bf
+--- /dev/null
++++ b/drivers/gpu/drm/scheduler/sched_flow_calc.h
+@@ -0,0 +1,213 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Galih Tama <galpt@v.recipes> */
++
++#ifndef _DRM_SCHED_FLOW_CALC_H_
++#define _DRM_SCHED_FLOW_CALC_H_
++
++#include <linux/log2.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/time64.h>
++#include <linux/types.h>
++
++/*
++ * The formulas of flow, a CPU scheduler, as far as they apply to a GPU.
++ *
++ * They tell how an entity is scored, what its run time costs, and when it is
++ * due. Each gives the same result as the default mode of scx_flow 5.3.19 does
++ * for a task of default weight that no other task wakes up, except that a job
++ * may be longer than a slice. They are derived from scx_flow, https://github.com/galpt/scx_flow_new, which is under the GNU
++ * General Public License, version 2 only.
++ */
++
++#define FLOW_SLICE_MIN_NS	(500ULL * NSEC_PER_USEC)
++#define FLOW_SLICE_MAX_NS	(5ULL * NSEC_PER_MSEC)
++#define FLOW_SLICE_BOOST_NS	(20ULL * NSEC_PER_MSEC)
++
++/* How long all urgent entities together may hold up the others */
++#define FLOW_BUDGET_NS		(10ULL * NSEC_PER_MSEC)
++
++/* How far the virtual time of an entity may trail or lead the clock */
++#define FLOW_VTIME_LAG_NS	FLOW_SLICE_MAX_NS
++
++/* Burst length beyond which the deadline offset stops growing */
++#define FLOW_BURST_MAX_NS	(500ULL * NSEC_PER_MSEC)
++
++/* Burst length from which an entity no longer counts as running briefly */
++#define FLOW_RUNTIME_MAX_NS	(100 * FLOW_BUDGET_NS)
++
++/* Highest event rate that counts in a score, one per 10 us */
++#define FLOW_RATE_MAX_HZ	100000U
++
++#define FLOW_PERIOD_NS		(10ULL * NSEC_PER_MSEC)
++
++#define FLOW_WEIGHT		100U
++
++/* An entity that runs in shorter bursts and sleeps at least this often */
++#define FLOW_SLEEPER_BURST_NS	FLOW_SLICE_MAX_NS
++#define FLOW_SLEEPER_HZ		20
++
++/**
++ * struct flow_state - what flow knows about an entity
++ * @burst: run time since the last wakeup
++ * @burst_avg: average of the complete bursts
++ * @vtime: virtual time
++ * @sleep_clk: when the entity last fell asleep
++ * @sleep_hz: how often per second it falls asleep
++ * @lat_cri: latency criticality, zero until the first wakeup
++ */
++struct flow_state {
++	u64	burst;
++	u64	burst_avg;
++	u64	vtime;
++	u64	sleep_clk;
++	u32	sleep_hz;
++	u32	lat_cri;
++};
++
++/* Binary logarithm, rounded down, and zero for zero */
++static inline u32 flow_log2(u64 v)
++{
++	return v ? ilog2(v) : 0;
++}
++
++/* Moving average with a gain of 1/8. A zero sample changes nothing. */
++static inline u64 flow_average(u64 old, u64 sample)
++{
++	if (!sample)
++		return old;
++	if (!old)
++		return sample;
++	return old - (old >> 3) + (sample >> 3);
++}
++
++/* How often per second something happens that takes the interval, not zero */
++static inline u32 flow_rate(u64 interval)
++{
++	return interval > NSEC_PER_SEC ? 0 : div64_u64(NSEC_PER_SEC, interval);
++}
++
++/* The burst since the last wakeup was complete at the given time. */
++static inline void flow_end_burst(struct flow_state *flow, u64 slept)
++{
++	flow->burst_avg = flow_average(flow->burst_avg, flow->burst);
++
++	if (flow->sleep_clk && slept > flow->sleep_clk) {
++		u32 rate = flow_rate(slept - flow->sleep_clk);
++
++		flow->sleep_hz = flow->sleep_hz ?
++			flow->sleep_hz - (flow->sleep_hz >> 3) + (rate >> 3) :
++			rate;
++	}
++	flow->sleep_clk = slept;
++}
++
++/* The average burst, or what the entity already ran if that is longer */
++static inline u64 flow_expected_burst(const struct flow_state *flow)
++{
++	return max(flow->burst_avg, flow->burst);
++}
++
++/*
++ * What run time costs in virtual time. A burst that fits in a boosted slice is
++ * charged as it is. Beyond that, the charge grows by one multiple each time the
++ * burst roughly doubles, so an entity that never sleeps loses ground to those
++ * that do.
++ */
++static inline u64 flow_cost(const struct flow_state *flow, u64 ran)
++{
++	return ran * (1 + flow_log2(div64_u64(flow->burst, FLOW_SLICE_BOOST_NS) + 1));
++}
++
++/* The entity ran, which continues its burst. */
++static inline void flow_charge_run(struct flow_state *flow, u64 ran)
++{
++	flow->burst += ran;
++	flow->vtime += flow_cost(flow, ran);
++}
++
++/*
++ * A burst that outlasts a boosted slice does not move the virtual clock, so it
++ * cannot drag the clock away from the entities that run in short bursts.
++ */
++static inline bool flow_is_long_burst(u64 burst)
++{
++	return burst >= FLOW_SLICE_BOOST_NS;
++}
++
++/* The entity computes for long, so it leaves the hardware to others. */
++static inline bool flow_computes_long(const struct flow_state *flow)
++{
++	return flow_is_long_burst(flow_expected_burst(flow));
++}
++
++/* The entity runs in short bursts and sleeps often. */
++static inline bool flow_is_short_sleeper(const struct flow_state *flow)
++{
++	return flow_expected_burst(flow) < FLOW_SLEEPER_BURST_NS &&
++	       flow->sleep_hz >= FLOW_SLEEPER_HZ;
++}
++
++/*
++ * Keep a virtual time near the clock. The lower bound caps the credit of an
++ * entity that slept, the upper one how far an entity that computes falls
++ * behind. A job cannot be cut into slices, so the latter is at least the cost
++ * of one job.
++ */
++static inline u64 flow_clamp_vtime(u64 vtime, u64 clock, u64 job_cost)
++{
++	u64 lead = max(FLOW_VTIME_LAG_NS, job_cost);
++
++	if ((s64)(vtime - (clock - FLOW_VTIME_LAG_NS)) < 0)
++		return clock - FLOW_VTIME_LAG_NS;
++	if ((s64)(vtime - (clock + lead)) > 0)
++		return clock + lead;
++	return vtime;
++}
++
++/*
++ * Score an entity: high if it sleeps often and runs briefly. Each factor goes
++ * through a logarithm so that none dominates.
++ */
++static inline u32 flow_calc_lat_cri(const struct flow_state *flow)
++{
++	u64 burst = flow_expected_burst(flow);
++	u32 sleeps = flow->sleep_hz;
++	u32 brief = 1;
++	u32 score;
++
++	/* An entity that ran for T without sleeping sleeps at most 1/T times. */
++	if (flow->burst)
++		sleeps = min(sleeps, flow_rate(flow->burst));
++	sleeps = min(sleeps, FLOW_RATE_MAX_HZ) + 1;
++
++	if (burst < FLOW_RUNTIME_MAX_NS)
++		brief += div64_u64(FLOW_RUNTIME_MAX_NS - burst, FLOW_SLICE_MIN_NS);
++
++	score = flow_log2(sleeps) + flow_log2(brief * FLOW_WEIGHT);
++	return score * score;
++}
++
++/*
++ * The score that makes an entity urgent: halfway down from the highest score of
++ * recent periods to the average one
++ */
++static inline u32 flow_urgent_bar(u32 avg, u32 max)
++{
++	return max > avg ? max - ((max - avg) >> 1) : max;
++}
++
++/* The bar is zero until the first period with a sample is over. */
++static inline bool flow_reaches_bar(u32 lat_cri, u32 bar)
++{
++	return bar && lat_cri >= bar;
++}
++
++/* How far past its virtual time an entity that woke up before is due */
++static inline u32 flow_deadline_offset(const struct flow_state *flow)
++{
++	return div_u64(FLOW_SLICE_MAX_NS + min(flow->burst, FLOW_BURST_MAX_NS),
++		       flow->lat_cri);
++}
++
++#endif
+diff --git a/drivers/gpu/drm/scheduler/sched_internal.h b/drivers/gpu/drm/scheduler/sched_internal.h
+index 32d3ddb..33c6786 100644
+--- a/drivers/gpu/drm/scheduler/sched_internal.h
++++ b/drivers/gpu/drm/scheduler/sched_internal.h
+@@ -7,6 +7,8 @@
+ #include <linux/kref.h>
+ #include <linux/spinlock.h>
+ 
++#include "sched_flow.h"
++
+ /**
+  * struct drm_sched_entity_stats - execution stats for an entity.
+  * @kref: reference count for the object.
+@@ -15,6 +17,7 @@
+  * @prev_runtime: previous @runtime used to get the runtime delta.
+  * @vruntime: virtual runtime as accumulated by the fair algorithm.
+  * @avg_job_us: average job duration.
++ * @flow: what flow knows about the entity.
+  *
+  * Because jobs and entities have decoupled lifetimes, ie. we cannot access the
+  * entity once the job has been de-queued, and we do need know how much GPU time
+@@ -29,14 +32,33 @@ struct drm_sched_entity_stats {
+ 	ktime_t		vruntime;
+ 
+ 	struct ewma_drm_sched_avgtime   avg_job_us;
++	struct drm_sched_flow_task	flow;
++};
++
++/**
++ * struct drm_sched_rq_flow - run queue along with the state of flow
++ * @rq: the run queue
++ * @flow: state of flow for the scheduler, only used in its first run queue
++ */
++struct drm_sched_rq_flow {
++	struct drm_sched_rq	rq;
++	struct drm_sched_flow	flow;
+ };
+ 
+-/* Used to choose between FIFO and RR job-scheduling */
++static inline struct drm_sched_flow *
++drm_sched_to_flow(struct drm_gpu_scheduler *sched)
++{
++	return &container_of(sched->sched_rq[DRM_SCHED_PRIORITY_KERNEL],
++			     struct drm_sched_rq_flow, rq)->flow;
++}
++
++/* Used to choose between the job-scheduling policies */
+ extern int drm_sched_policy;
+ 
+ #define DRM_SCHED_POLICY_RR    0
+ #define DRM_SCHED_POLICY_FIFO  1
+ #define DRM_SCHED_POLICY_FAIR  2
++#define DRM_SCHED_POLICY_FLOW  3
+ 
+ bool drm_sched_can_queue(struct drm_gpu_scheduler *sched,
+ 			 struct drm_sched_entity *entity);
+diff --git a/drivers/gpu/drm/scheduler/sched_main.c b/drivers/gpu/drm/scheduler/sched_main.c
+index 1a40a35..98739d6 100644
+--- a/drivers/gpu/drm/scheduler/sched_main.c
++++ b/drivers/gpu/drm/scheduler/sched_main.c
+@@ -83,13 +83,13 @@
+ #define CREATE_TRACE_POINTS
+ #include "gpu_scheduler_trace.h"
+ 
+-int drm_sched_policy = DRM_SCHED_POLICY_FIFO;
++int drm_sched_policy = DRM_SCHED_POLICY_FLOW;
+ 
+ /**
+  * DOC: sched_policy (int)
+  * Used to override default entities scheduling policy in a run queue.
+  */
+-MODULE_PARM_DESC(sched_policy, "Specify the scheduling policy for entities on a run-queue, " __stringify(DRM_SCHED_POLICY_RR) " = Round Robin, " __stringify(DRM_SCHED_POLICY_FIFO) " = FIFO (default), " __stringify(DRM_SCHED_POLICY_FAIR) " = Fair (experimental).");
++MODULE_PARM_DESC(sched_policy, "Specify the scheduling policy for entities on a run-queue, " __stringify(DRM_SCHED_POLICY_RR) " = Round Robin, " __stringify(DRM_SCHED_POLICY_FIFO) " = FIFO, " __stringify(DRM_SCHED_POLICY_FAIR) " = Fair (experimental), " __stringify(DRM_SCHED_POLICY_FLOW) " = Flow (default).");
+ module_param_named(sched_policy, drm_sched_policy, int, 0444);
+ 
+ static u32 drm_sched_available_credits(struct drm_gpu_scheduler *sched)
+@@ -890,7 +890,11 @@ drm_sched_select_entity(struct drm_gpu_scheduler *sched)
+ 	/* Start with the highest priority.
+ 	 */
+ 	for (i = DRM_SCHED_PRIORITY_KERNEL; i < sched->num_rqs; i++) {
+-		entity = drm_sched_rq_select_entity(sched, sched->sched_rq[i]);
++		if (drm_sched_policy == DRM_SCHED_POLICY_FLOW &&
++		    i != DRM_SCHED_PRIORITY_KERNEL)
++			entity = drm_sched_flow_select_entity(sched, sched->sched_rq[i]);
++		else
++			entity = drm_sched_rq_select_entity(sched, sched->sched_rq[i]);
+ 		if (entity)
+ 			break;
+ 	}
+@@ -1010,6 +1014,8 @@ static void drm_sched_free_job_work(struct work_struct *w)
+ 		/* Serialized by the worker. */
+ 		ewma_drm_sched_avgtime_add(&sched->avg_job_us,
+ 					   ktime_to_us(duration));
++		if (drm_sched_policy == DRM_SCHED_POLICY_FLOW)
++			drm_sched_flow_job_done(sched, job, duration);
+ 
+ 		sched->ops->free_job(job);
+ 	}
+@@ -1155,9 +1161,12 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
+ 		goto Out_check_own;
+ 
+ 	for (i = DRM_SCHED_PRIORITY_KERNEL; i < sched->num_rqs; i++) {
+-		sched->sched_rq[i] = kzalloc_obj(*sched->sched_rq[i]);
+-		if (!sched->sched_rq[i])
++		struct drm_sched_rq_flow *rq = kzalloc_obj(*rq);
++
++		if (!rq)
+ 			goto Out_unroll;
++		drm_sched_flow_init(&rq->flow);
++		sched->sched_rq[i] = &rq->rq;
+ 		drm_sched_rq_init(sched, sched->sched_rq[i]);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/scheduler/sched_rq.c b/drivers/gpu/drm/scheduler/sched_rq.c
+index 6f67a14..08227f1 100644
+--- a/drivers/gpu/drm/scheduler/sched_rq.c
++++ b/drivers/gpu/drm/scheduler/sched_rq.c
+@@ -282,6 +282,8 @@ drm_sched_rq_add_entity(struct drm_sched_entity *entity, ktime_t ts)
+ 						       rq->head_prio);
+ 	} else if (drm_sched_policy == DRM_SCHED_POLICY_RR) {
+ 		ts = entity->rr_ts;
++	} else if (drm_sched_policy == DRM_SCHED_POLICY_FLOW) {
++		drm_sched_flow_job_queued(entity);
+ 	}
+ 
+ 	drm_sched_rq_update_fifo_locked(entity, rq, ts);
+@@ -364,10 +366,10 @@ void drm_sched_rq_pop_entity(struct drm_sched_entity *entity)
+ 
+ 		if (drm_sched_policy == DRM_SCHED_POLICY_FAIR)
+ 			ts = drm_sched_entity_get_job_ts(entity);
+-		else if (drm_sched_policy == DRM_SCHED_POLICY_FIFO)
+-			ts = next_job->submit_ts;
+-		else
++		else if (drm_sched_policy == DRM_SCHED_POLICY_RR)
+ 			ts = drm_sched_rq_next_rr_ts(rq, entity);
++		else
++			ts = next_job->submit_ts;
+ 
+ 		drm_sched_rq_update_fifo_locked(entity, rq, ts);
+ 	} else {

@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Galih Tama <galpt@v.recipes>
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Adds flow to the NVIDIA driver that the distribution installed, removes it, or
-# shows whether it is there.
+# Adds flow to what schedules the graphics cards of this computer, removes it, or shows
+# whether it is there.
 
 set -uo pipefail
 
@@ -11,120 +11,141 @@ HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 readonly HERE
 # shellcheck source=lib/common.sh
 source "$HERE/lib/common.sh"
-# shellcheck source=lib/source.sh
-source "$HERE/lib/source.sh"
-# shellcheck source=lib/dkms.sh
-source "$HERE/lib/dkms.sh"
-# shellcheck source=lib/akmods.sh
-source "$HERE/lib/akmods.sh"
-# shellcheck source=lib/state.sh
-source "$HERE/lib/state.sh"
+# shellcheck source=lib/nvidia.sh
+source "$HERE/lib/nvidia.sh"
+# shellcheck source=lib/drm.sh
+source "$HERE/lib/drm.sh"
 
 usage() {
     cat <<END
-Usage: ./flow-gpusched.sh status
-       sudo ./flow-gpusched.sh install [--yes]
-       sudo ./flow-gpusched.sh uninstall [--yes]
+Usage: ./flow-gpusched.sh status [PART]
+       sudo ./flow-gpusched.sh install [PART] [--yes]
+       sudo ./flow-gpusched.sh uninstall [PART] [--yes]
 
 status      Show whether flow is installed and running.
-install     Add flow to the NVIDIA driver, and build the driver again.
-uninstall   Build the driver again without flow.
+install     Add flow.
+uninstall   Go back to the original.
 --yes       Do not ask before changing something.
 
+PART is one of these. Without it, everything that this computer uses is meant.
+
+nvidia      The NVIDIA driver.
+drm         The GPU scheduler of Linux, which amdgpu and other drivers use.
+
 status exits with 0 if flow is installed, 3 if it is not, and 4 if it is only
-installed in part or for another version of the driver.
+installed in part or in another version.
 END
 }
 
-# Builds the driver for the kernels that had it at the start, with or without flow.
-rebuild_all() {
-    local kernel failed=0
-    for kernel in "${KERNELS[@]}"; do
-        say "Building the driver for Linux $kernel. This can take a few minutes."
-        if ! backend rebuild "$kernel" </dev/null >"$WORK/rebuild.log" 2>&1; then
-            tail -n 20 "$WORK/rebuild.log" >&2
-            warn "The driver could not be built for Linux $kernel."
-            failed=1
-        fi
+# The parts that were asked for, or that this computer uses
+choose_parts() {
+    local part
+    for part in "${PARTS[@]}"; do
+        "${part}_find"
+        if [[ -n $ASKED_FOR ]]; then [[ $part == "$ASKED_FOR" ]] && CHOSEN+=("$part")
+        elif "${part}_applies"; then CHOSEN+=("$part"); fi
     done
+    [[ ${#CHOSEN[@]} -gt 0 ]]
+}
+
+show_status() {
+    local part
+    for part in "${CHOSEN[@]}"; do
+        say ""
+        say "== $("${part}_title") =="
+        "${part}_show"
+    done
+}
+
+# A part that flow cannot be added to here does not count as missing.
+state_exit_code() {
+    local part complete=0 none=0
+    for part in "${CHOSEN[@]}"; do
+        case $("${part}_state") in
+        complete) complete=1 ;;
+        none) ! "${part}_check" >/dev/null 2>&1 || none=1 ;;
+        *) return 4 ;;
+        esac
+    done
+    [[ $complete -eq 1 ]] || return 3
+    [[ $none -eq 0 ]] || return 4
+}
+
+# Runs a step for each of the parts, and goes on if one fails.
+change_parts() {
+    local step=$1 part failed=0
+    shift
+    confirm || { say "Nothing was changed."; return 1; }
+    make_work_directory
+    trap 'warn "Interrupted. Run install to finish an installation, or uninstall to go back."; exit 130' INT TERM
+    for part in "$@"; do
+        mkdir "$WORK/$part" && "${part}_$step" "$WORK/$part" || failed=1
+    done
+    refresh_initramfs
+    show_status
     return "$failed"
 }
 
-take_back() {
-    warn "Going back to the driver without flow."
-    backend remove
-    rebuild_all || die "The original driver could not be built either. Please reinstall the NVIDIA driver package before you restart."
-    remove_store
-    refresh_initramfs
-    die "Flow was not installed. The driver is the original one again."
-}
-
 install_flow() {
+    local part refused=0 present=0 wanted=()
     check_system
-    check_driver
-    if [[ $(installed_state) == complete ]]; then
+    for part in "${CHOSEN[@]}"; do
+        if [[ $("${part}_state") == complete ]]; then
+            say "Flow is already in the $("${part}_title")."
+            present=1
+        elif "${part}_check"; then wanted+=("$part")
+        else refused=1; fi
+    done
+    if [[ ${#wanted[@]} -eq 0 ]]; then
+        [[ $refused -eq 0 || $present -eq 1 ]] || die "Nothing was changed."
         show_status
         say "There is nothing to install."
         return 0
     fi
 
-    say "This builds the NVIDIA driver $DRIVER_VERSION again, with flow $FLOW_VERSION."
-    confirm || { say "Nothing was changed."; return 1; }
-
-    make_work_directory
-    backend prepare "$WORK" || die "Nothing was changed."
-    trap 'warn "Interrupted. Run install again to finish, or uninstall to go back."; exit 130' INT TERM
-    backend set_up "$WORK" || take_back
-    rebuild_all || take_back
-    [[ $(installed_state) == complete ]] || take_back
-    refresh_initramfs
-    show_status
+    for part in "${wanted[@]}"; do "${part}_plan"; done
+    change_parts install "${wanted[@]}"
 }
 
 uninstall_flow() {
-    if [[ $(installed_state) == none ]]; then
-        remove_store
+    local part wanted=()
+    for part in "${CHOSEN[@]}"; do
+        [[ $("${part}_state") == none ]] || wanted+=("$part")
+    done
+    if [[ ${#wanted[@]} -eq 0 ]]; then
         show_status
         say "There is nothing to uninstall."
         return 0
     fi
 
-    say "This removes flow, and builds the original NVIDIA driver again."
-    confirm || { say "Nothing was changed."; return 1; }
-
-    make_work_directory
-    trap 'warn "Interrupted. Run uninstall again to finish."; exit 130' INT TERM
-    [[ -n $BACKEND ]] && backend remove
-    remove_configuration
-    if [[ -n $(kernels_with_flow) ]]; then
-        [[ -n $BACKEND ]] || die "The package that builds the driver is gone. Please reinstall the NVIDIA driver package."
-        rebuild_all || die "The original driver could not be built. Please reinstall the NVIDIA driver package before you restart."
-    fi
-    remove_store
-    refresh_initramfs
-    show_status
+    for part in "${wanted[@]}"; do say "This removes flow from the $("${part}_title")."; done
+    change_parts uninstall "${wanted[@]}"
 }
 
 main() {
-    local action=${1:-} option
+    local action=${1:-} argument
     [[ $# -gt 0 ]] && shift
     ASK=1
-    for option in "$@"; do
-        [[ $option == --yes ]] || { usage >&2; exit 2; }
-        ASK=0
+    ASKED_FOR=
+    CHOSEN=()
+    for argument in "$@"; do
+        case $argument in
+        --yes) ASK=0 ;;
+        nvidia | drm) ASKED_FOR=$argument ;;
+        *) usage >&2; exit 2 ;;
+        esac
     done
 
     case $action in
     status)
-        find_driver
+        choose_parts || { say "This computer uses nothing that flow can be added to."; exit 3; }
         show_status
         state_exit_code ;;
     install | uninstall)
         need_root "$action"
         only_one_at_a_time
         trap clean_up EXIT
-        find_driver
-        [[ -z $BACKEND ]] || mapfile -t KERNELS < <(backend kernels)
+        choose_parts || die "This computer uses nothing that flow can be added to."
         "${action}_flow" ;;
     help | -h | --help)
         usage ;;

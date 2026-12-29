@@ -3,17 +3,24 @@
 | **English** | [Bahasa Indonesia](README_id_ID.md) | [简体中文](README_zh_CN.md) |
 |---|---|---|
 
-**flow-gpusched** is a patch for the open NVIDIA kernel driver. By default, the firmware of the graphics card gives the programs that draw on it equal turns, and a program that draws little waits for those that draw a lot. The patch makes the driver decide how long and how often each program may run, with the logic of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 5.3.19, a CPU scheduler.
+**flow-gpusched** makes Linux schedule graphics cards with the logic of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 5.3.19, a CPU scheduler. It consists of patches for two parts of the kernel:
 
-Programs are scored by how latency-critical they are. A program that draws briefly and often, such as a desktop, a video player, or a light game, gets its turn sooner, and one that keeps the card busy is interrupted for it.
+| Part | Name in the script | Graphics cards |
+|---|---|---|
+| The open NVIDIA kernel driver | `nvidia` | NVIDIA |
+| The GPU scheduler of Linux, also known as the DRM scheduler | `drm` | AMD, and others whose driver uses this scheduler |
 
-The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag) and [flow-cpusched-reno5f](https://github.com/galpt/flow-cpusched-reno5f), which bring the same logic to the CPU scheduler of a router and a phone. Patches for AMD graphics cards are planned.
+By default, programs get the graphics card in turns or in the order in which they asked for it, and a program that draws little waits for those that draw a lot. The patches make the kernel decide which program goes first, and how much of the card it may take at once.
+
+Programs are scored by how latency-critical they are. A program that draws briefly and often, such as a desktop, a video player, or a light game, gets its turn sooner than one that keeps the card busy.
+
+The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag) and [flow-cpusched-reno5f](https://github.com/galpt/flow-cpusched-reno5f), which bring the same logic to the CPU scheduler of a router and a phone.
 
 > [!NOTE]
-> The patch was tested on **one graphics card**, a GeForce RTX 3050 Laptop GPU. What was tested is described in [Verification](#verification).
+> The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
 > [!IMPORTANT]
-> Avoid updating the NVIDIA driver once flow is installed. An update replaces the patched driver with the original one. See [Driver updates](#driver-updates).
+> Avoid updating the NVIDIA driver once flow is installed in it. An update replaces the patched driver with the original one. See [Driver updates](#driver-updates).
 
 ## Contents
 
@@ -23,10 +30,12 @@ The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-
   - [Checking whether flow is installed](#checking-whether-flow-is-installed)
   - [Uninstallation](#uninstallation)
   - [Driver updates](#driver-updates)
+  - [Kernel updates](#kernel-updates)
   - [Turning flow off](#turning-flow-off)
 - [Design](#design)
-  - [Suspend](#suspend)
-  - [How the driver is patched](#how-the-driver-is-patched)
+  - [NVIDIA driver](#nvidia-driver)
+  - [GPU scheduler of Linux](#gpu-scheduler-of-linux)
+  - [How the kernel is patched](#how-the-kernel-is-patched)
 - [Verification](#verification)
 - [Limitations](#limitations)
 - [See also](#see-also)
@@ -34,19 +43,34 @@ The project is a sibling of [flow-cpusched-mi4ag](https://github.com/galpt/flow-
 
 ## Comparison with the default behaviour
 
-The table shows how long a light program waited for each of its pictures. It needed 4 ms of the graphics card per picture and drew 60 of them per second, next to programs that drew as fast as they could. It was measured on a GeForce RTX 3050 Laptop GPU with the driver 620.85.02.
+The tables show how long a light program waited for each of its pictures. It needed 4 ms of the graphics card per picture and drew 60 of them per second, next to programs that drew as fast as they could. A picture is late if it took longer than the 16.7 ms until the next one was due.
+
+NVIDIA GeForce RTX 3050 Laptop GPU, driver 620.85.02:
 
 | Next to | Median wait, flow | Median wait, default | Late pictures, flow | Late pictures, default |
 |---|---|---|---|---|
 | One program with 12 ms per picture | 5.8 ms | 10.5 ms | 0.3% | 0% |
 | Three programs with 12, 30, and 100 ms per picture | 12.7 ms | 146.8 ms | 23% | 97% |
 
-A picture is late if it took longer than the 16.7 ms until the next one was due. The gain has a price, as the three heavy programs together drew less while the light one got its pictures in time.
+AMD Radeon 680M, Linux 7.3.9:
+
+| Next to | Median wait, flow | Median wait, default | Late pictures, flow | Late pictures, default |
+|---|---|---|---|---|
+| One program with 12 ms per picture | 22.3 ms | 39.6 ms | 95% | 99% |
+| One program with 100 ms per picture | 164 ms | 338 ms | 56% | 100% |
+| Three programs with 12, 30, and 100 ms per picture | 23 ms | 455 ms | 90% | 100% |
+
+The two tables cannot be compared with each other. The AMD chip is slower than the times in the table suggest, as the light program waited 7.6 ms there even when it was alone. It also has to finish a picture before it can start with another one, which the NVIDIA card does not. Most pictures were therefore still late, but they were ready up to 20 times sooner.
+
+The gain has a price, as the heavy programs together drew less while the light one got its pictures sooner. Next to the light program, the one with 12 ms per picture drew 44 instead of 50 pictures per second on the AMD chip.
 
 ## Requirements
 
-- A graphics card that NVIDIA's open kernel driver supports, which is the GeForce GTX 16 series, the GeForce RTX 20 series, or newer
-- An x86-64 computer
+The script works on x86-64 computers. Each part of the project has its own requirements, and either one can be used without the other.
+
+For the NVIDIA driver:
+
+- A graphics card that the open driver supports, which is the GeForce GTX 16 series, the GeForce RTX 20 series, or newer
 - The driver version **620.85.02**, from one of these packages:
 
 | Distribution | Driver package |
@@ -55,7 +79,17 @@ A picture is late if it took longer than the 16.7 ms until the next one was due.
 | Fedora 44 | `akmod-nvidia` from [RPM Fusion](https://rpmfusion.org/Howto/NVIDIA) |
 | Ubuntu 24.04 and 26.04 | `nvidia-dkms-620-open` |
 
-CachyOS also offers drivers that are already built for its kernels, in packages such as `linux-cachyos-nvidia-open`. Flow cannot be added to those, so `nvidia-open-dkms` has to be installed in their place. Debian 13 is not supported, since its driver is an older version. Systems with a read-only image, such as Fedora Silverblue and Bazzite, are not supported either.
+CachyOS also offers drivers that are already built for its kernels, in packages such as `linux-cachyos-nvidia-open`. Flow cannot be added to those, so `nvidia-open-dkms` has to be installed in their place. Debian 13 is not supported, since its driver is an older version.
+
+For the GPU scheduler of Linux:
+
+- A graphics card whose driver uses it, such as `amdgpu` for AMD graphics cards
+- **Linux 7.3** or **7.4**, with the headers of the kernel
+- DKMS, `patch`, and `make`, for which the packages are `dkms`, `patch`, and `make`
+
+Arch Linux, CachyOS, and Fedora 44 have such a kernel. Those of Ubuntu 24.04, Ubuntu 26.04, and Debian 13 are older. If Secure Boot is on, the key with which DKMS signs modules has to be enrolled.
+
+Systems with a read-only image, such as Fedora Silverblue and Bazzite, are not supported.
 
 ## Installation
 
@@ -65,9 +99,11 @@ cd flow-gpusched
 sudo ./flow-gpusched.sh install
 ```
 
-The script shows what it is going to do, and asks before it changes something. It builds the driver again with flow, for every installed kernel that has the driver and its headers. If that fails, it goes back to the original driver. Flow starts with the next restart of the computer.
+The script shows what it is going to do, and asks before it changes something. It adds flow to each of the two parts that the computer uses, for every installed kernel that is supported and has its headers. If that fails, it goes back to the original. Flow starts with the next restart of the computer.
 
-On Fedora and Ubuntu, the script also downloads the source of the driver from NVIDIA, about 25 MB, and compares it with a known checksum.
+To choose one part, its name can be added, as in `sudo ./flow-gpusched.sh install drm`. The same works for `status` and `uninstall`.
+
+For the NVIDIA driver on Fedora and Ubuntu, the script also downloads the source of the driver from NVIDIA, about 25 MB, and compares it with a known checksum.
 
 ### Checking whether flow is installed
 
@@ -78,16 +114,22 @@ On Fedora and Ubuntu, the script also downloads the source of the driver from NV
 This works without root access, and changes nothing. The output on a computer where flow is running looks like this:
 
 ```
+== NVIDIA driver ==
 Running driver:    620.85.02, with flow 5.3.19-r1, turned on
 Installed driver:  620.85.02, built by DKMS
   Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+Flow is installed and running.
 
+== GPU scheduler of Linux ==
+Running scheduler:   with flow 5.3.19-r1, turned on, used by amdgpu
+Installed scheduler:
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
 Flow is installed and running.
 ```
 
-The answer comes from the driver itself, and not from a note that the installation left behind. The *running driver* is the one that is in use now, which tells its version of flow in `/proc/driver/nvidia/flow`. The *installed driver* is the one that the next restart will use, and the lines below it show for each kernel whether its driver file contains flow. The two differ between an installation and the restart after it.
+The answer comes from the driver and the scheduler themselves, and not from a note that the installation left behind. What is *running* is in use now, and tells its version of flow in `/proc/driver/nvidia/flow` and `/sys/module/gpu_sched/version`. What is *installed* is what the next restart will use, and the lines below it show for each kernel whether its file contains flow. The two differ between an installation and the restart after it.
 
-For use in other scripts, the exit status is 0 if flow is installed, 3 if it is not, and 4 if it is only installed in part or for another version of the driver.
+For use in other scripts, the exit status is 0 if flow is installed, 3 if it is not, and 4 if it is only installed in part or in another version. A part that is not supported on the computer does not count.
 
 `install` and `uninstall` make the same check first. They change nothing if flow is already installed, or not there.
 
@@ -97,15 +139,13 @@ For use in other scripts, the exit status is 0 if flow is installed, 3 if it is 
 sudo ./flow-gpusched.sh uninstall
 ```
 
-The script builds the original driver again and removes everything that it added. The original driver starts with the next restart of the computer.
+The script builds the original NVIDIA driver again, puts the original GPU scheduler back, and removes everything that it added. The originals start with the next restart of the computer.
 
 ### Driver updates
 
-**Avoid updating the NVIDIA driver while flow is installed.** The patch is made for one version of the driver. When the distribution installs a newer one, the patched driver is replaced with the original driver, and the graphics card is used without flow. The computer keeps working, and `./flow-gpusched.sh status` shows that flow is gone.
+**Avoid updating the NVIDIA driver while flow is installed in it.** The patch is made for one version of the driver. When the distribution installs a newer one, the patched driver is replaced with the original driver, and the graphics card is used without flow. The computer keeps working, and `./flow-gpusched.sh status` shows that flow is gone.
 
 To get flow for a newer driver version, please [open an issue](https://github.com/galpt/flow-gpusched/issues/new/choose) instead, and ask for that version to be supported. The same goes for a Linux distribution that is not in the table in [Requirements](#requirements).
-
-A new kernel is not a problem. The distribution builds the driver for it with flow, as long as the headers of that kernel are installed.
 
 The driver packages can be kept from being updated. All packages of the driver have to stay at the same version.
 
@@ -117,9 +157,19 @@ The driver packages can be kept from being updated. All packages of the driver h
 
 Driver updates can also fix security problems, and an old driver may not build for a much newer kernel. The driver should therefore not be held back for longer than it takes until the newer version is supported.
 
+### Kernel updates
+
+A new kernel is not a problem for the NVIDIA driver. The distribution builds the driver for it with flow, as long as the headers of that kernel are installed.
+
+The same goes for the GPU scheduler with a newer version of Linux 7.3 or 7.4. A kernel of a later series, such as 7.5, is used with the scheduler that it came with, and `./flow-gpusched.sh status` shows that it is not supported. To get flow for it, please [open an issue](https://github.com/galpt/flow-gpusched/issues/new/choose).
+
 ### Turning flow off
 
-Flow can be turned off without removing it. The following file does so from the next restart on:
+Flow can be turned off without removing it.
+
+For the GPU scheduler of Linux, the kernel option `gpu_sched.sched_policy=1` selects the default scheduler. It can also be typed in the boot menu for a single start, which helps if the screen stays black.
+
+For the NVIDIA driver, the following file turns flow off from the next restart on:
 
 ```sh
 echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modprobe.d/flow-gpusched.conf
@@ -128,6 +178,8 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 If the initramfs of the computer contains the NVIDIA driver, it has to be built again afterwards. Deleting the file turns flow on again. Distributions that set `NVreg_RegistryDwords` themselves need the setting added to theirs, separated by a semicolon.
 
 ## Design
+
+### NVIDIA driver
 
 The graphics card switches between groups of channels, through which programs send their work. A group is to the card what a task is to a CPU. Flow reads from a log of the card when each group started and stopped, and derives from it how often the group wakes up and how long it runs. That gives its latency-criticality score.
 
@@ -139,58 +191,76 @@ The firmware of the card still picks the next group by itself. About every 10 ms
 
 A group whose program chose its own settings is left alone.
 
-### Suspend
-
 A program that was interrupted in the middle of a picture is shut down by the graphics card if the computer is suspended at that moment. This also happens with the original driver when a program asks for such interruptions itself. Before a suspend, flow therefore waits until the card has finished the pictures it was asked for, for a second at most.
 
-### How the driver is patched
+### GPU scheduler of Linux
 
-`patches/nvidia` has a patch for each supported version of the driver. Flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver.
+Drivers such as `amdgpu` hand their jobs to a scheduler that they share, the module `gpu-sched`. By default, it sends the jobs to the card in the order in which they arrived, and always keeps a second one waiting there. The card does not interrupt a job for another one, so a light program waits for all that was sent before its own.
 
-The script does not change the source in the driver package. What it adds depends on how the distribution builds the driver:
+A program that sends jobs is to this scheduler what a task is to a CPU. Flow changes two things:
+
+- The job of a latency-critical program goes first. The others follow by their virtual deadline, and a program that has waited for too long gets its turn in between.
+- While a latency-critical program is active, the others may not send a job in advance, unless the card has less than 0.5 ms of work left. The same goes for programs that compute for long while there is one that does not.
+
+A job is always sent if the card has none, so the card does not idle while there is work. Jobs of the kernel itself keep their order. Flow is a new policy of the scheduler, next to the ones that it has.
+
+The drivers `xe` and `nouveau` use a scheduler of their own for each program, so flow can do little there. The driver `i915` does not use this scheduler.
+
+### How the kernel is patched
+
+`patches/nvidia` has a patch for each supported version of the driver. In these patches, flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver.
+
+`patches/linux` has a patch for each supported series of Linux, and `sources` has the files of the scheduler that it applies to, as they were published with Linux 7.3.11 and 7.4. Flow is in `sched_flow_calc.h` for the formulas, and `sched_flow.c` for the decisions. The structures that drivers share with the scheduler stay the same, so only the scheduler has to be built, and not the whole kernel. The build stops if a kernel has different ones.
+
+The script does not change the source in the NVIDIA driver package. What it adds depends on how the distribution builds the driver:
 
 - With DKMS, the file `/etc/dkms/nvidia-620.85.02.conf` applies the patch at each build of this version.
 - With akmods, the link `/usr/src/akmods/nvidia-kmod.latest` points to a changed copy of the driver package.
 
-Its other files are in `/usr/src/flow-gpusched`. Some distributions ship the core of the driver without its source. The script then builds the core from the source that NVIDIA published for the same version.
+The GPU scheduler of Linux is a DKMS package of its own, `flow-gpu-sched`. DKMS keeps the original module, and puts it back when the package is removed.
+
+The other files for the NVIDIA driver are in `/usr/src/flow-gpusched`. Some distributions ship the core of that driver without its source. The script then builds the core from the source that NVIDIA published for the same version.
 
 ## Verification
 
-The following was checked on a laptop with a GeForce RTX 3050 Laptop GPU, CachyOS, and Linux 7.3.9.
+The following was checked on a laptop with a GeForce RTX 3050 Laptop GPU, an AMD Radeon 680M that draws the desktop, CachyOS, and Linux 7.3.9.
 
-- The figures in [Comparison with the default behaviour](#comparison-with-the-default-behaviour) were the same after the card had been asleep.
-- Programs that drew during a suspend continued afterwards, next to two and three heavy programs.
-- The script installed flow, and the driver ran with it after a restart.
-- The kernel log had no error from flow or the graphics card in these tests.
-- The decisions passed 7.2 million random steps on a computer without a graphics card, in which memory ran out and calls to the firmware failed at random.
+- The figures in [Comparison with the default behaviour](#comparison-with-the-default-behaviour) were the same for the NVIDIA card after it had been asleep, and in a second run on the AMD chip.
+- Programs that drew on the NVIDIA card during a suspend continued afterwards, next to two and three heavy programs.
+- The script installed flow, and the driver and the scheduler ran with it after a restart.
+- The kernel log had no error from flow or the graphics cards in these tests.
+- The decisions for the NVIDIA driver passed 7.2 million random steps on a computer without a graphics card, in which memory ran out and calls to the firmware failed at random.
 
-The script was tested in containers with Arch Linux, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, the driver was built and installed with flow and without it, and all files of the driver package were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. The drivers built there were not started on a graphics card.
+The GPU scheduler of Linux was also tested in virtual machines with a simulated graphics card. The kernel's own tests for it passed on Linux 7.3.9 and 7.4, and programs that came, went, and were killed at random lost no job. The checks of the kernel for memory and locks reported nothing about flow. One of the kernel's own tests has a memory error on Linux 7.3.9, with and without flow. The modules for CachyOS's packages of Linux 7.4-rc7 ran there as well.
 
-Hibernation, computers with several NVIDIA cards, and programs that compute with CUDA have not been tested.
+The script was tested in containers with Arch Linux, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. What was built there was not started on a graphics card.
+
+A suspend with flow in the GPU scheduler of Linux, hibernation, computers with several NVIDIA cards, programs that compute with CUDA, and other drivers than `amdgpu` have not been tested.
 
 ## Limitations
 
-- The patch has only been used with one graphics card.
-- It cannot shorten a single step of a picture that the card does not interrupt. Next to very heavy programs, some pictures of a light program are therefore still late.
-- A program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.
-- A program that allows interruptions for itself, without choosing its turns, can get the setting twice. In tests with programs that chose both, an earlier version made such programs hang when they were closed.
+- The patches have only been used with two graphics cards.
+- Flow cannot shorten a step of a picture that the card does not interrupt. With the GPU scheduler of Linux, that is a whole job. Next to heavy programs, pictures of a light program can therefore still be late.
+- On an NVIDIA card, a program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.
+- On an NVIDIA card, a program that allows interruptions for itself, without choosing its turns, can get the setting twice. In tests with programs that chose both, an earlier version made such programs hang when they were closed.
 
 ## See also
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), the CPU scheduler that flow comes from
 - [NVIDIA Linux open GPU kernel module source](https://github.com/NVIDIA/open-gpu-kernel-modules)
+- [DRM GPU scheduler](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler) in the documentation of Linux
 
 ## License
 
 This project is distributed under two licenses, each for its own part:
 
 - The code of flow and everything else in this repository is under the GNU General Public License, version 2 only ([LICENSE-GPL](LICENSE-GPL)).
-- The lines of the NVIDIA driver in the patches are under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
+- The lines of the NVIDIA driver in the patches, and the files and lines of the GPU scheduler of Linux, are under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
 
-The [SPDX](https://spdx.dev) license identifier of the patches is `GPL-2.0-only AND MIT`. A driver that was built with flow contains both parts, and has to be passed on under the GPL. See [COPYRIGHT.md](COPYRIGHT.md) for details.
+The [SPDX](https://spdx.dev) license identifier of the patches is `GPL-2.0-only AND MIT`. A driver or a scheduler that was built with flow contains both parts, and has to be passed on under the GPL. See [COPYRIGHT.md](COPYRIGHT.md) for details.
 
 The GPL is the license of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), from which the code of flow is derived. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
 
 Contributions are accepted under the same licenses as the part that they change.
 
-This project is not affiliated with NVIDIA.
+This project is not affiliated with NVIDIA or AMD.

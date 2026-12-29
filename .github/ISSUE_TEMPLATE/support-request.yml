@@ -1,5 +1,5 @@
 name: Support request
-description: Ask for support of a newer driver version, another distribution, or another graphics card
+description: Ask for support of a newer driver or kernel version, another distribution, or another graphics card
 title: "Support for "
 body:
   - type: dropdown
@@ -7,7 +7,8 @@ body:
     attributes:
       label: What should be supported?
       options:
-        - A newer driver version
+        - A newer version of the NVIDIA driver
+        - A newer version of Linux
         - Another Linux distribution
         - Another graphics card
     validations:
@@ -15,8 +16,8 @@ body:
   - type: input
     id: driver
     attributes:
-      label: Driver version
-      placeholder: "620.85.02"
+      label: Version of the driver, or of Linux
+      placeholder: "620.85.02, or Linux 7.4.1"
     validations:
       required: true
   - type: input
@@ -29,8 +30,8 @@ body:
   - type: input
     id: package
     attributes:
-      label: Driver package
-      placeholder: "akmod-nvidia from RPM Fusion"
+      label: Package of the driver, or of the kernel
+      placeholder: "akmod-nvidia from RPM Fusion, or linux-cachyos"
     validations:
       required: true
   - type: input
