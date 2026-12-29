@@ -266,6 +266,6 @@ Pengenal lisensi [SPDX](https://spdx.dev) untuk patch ini adalah `GPL-2.0-only A
 
 GPL adalah lisensi [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), yang menjadi asal kode flow. Bentuk skor kekritisan latensinya sama dengan yang ada di [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
 
-Kontribusi diterima di bawah lisensi yang sama dengan bagian yang diubahnya.
+Kontribusi diterima di bawah lisensi yang sama dengan bagian yang diubahnya. Lihat [CONTRIBUTING.md](CONTRIBUTING.md) untuk cara berkontribusi.
 
 Proyek ini tidak berafiliasi dengan NVIDIA maupun AMD.

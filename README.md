@@ -266,6 +266,6 @@ The [SPDX](https://spdx.dev) license identifier of the patches is `GPL-2.0-only 
 
 The GPL is the license of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), from which the code of flow is derived. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
 
-Contributions are accepted under the same licenses as the part that they change.
+Contributions are accepted under the same licenses as the part that they change. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute.
 
 This project is not affiliated with NVIDIA or AMD.

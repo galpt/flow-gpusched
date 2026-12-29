@@ -266,6 +266,6 @@ Linux 的 GPU 调度器带有 flow 5.3.19-r2 时，在每幅画面分别为 4、
 
 GPL 是 [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 的许可证，flow 的代码源自 scx_flow。延迟关键程度评分的形式与 [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd) 中的相同。
 
-贡献的内容按照其所更改部分的许可证接受。
+贡献的内容按照其所更改部分的许可证接受。参与贡献的方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 本项目与 NVIDIA 和 AMD 没有关联。
