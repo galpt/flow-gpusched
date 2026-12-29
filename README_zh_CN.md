@@ -182,10 +182,15 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 
 ## 许可证
 
-flow-gpusched 依据 [GNU 通用公共许可证第 2 版（仅此版本）](LICENSE)提供，这也是 scx_flow 的许可证，本项目的代码源自 scx_flow。延迟关键程度评分的形式与 [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd) 中的相同。
+本项目依据两个许可证分发，各自适用于自己的部分：
 
-补丁中还包含 NVIDIA 驱动的部分代码行，其版权归 NVIDIA CORPORATION & AFFILIATES 所有，依据 [MIT 许可证](LICENSES/MIT.txt)提供。所做的更改保留了其版权声明。带有 flow 的驱动结合了两者，并向内核声明其许可证为 GPL。
+- flow 的代码以及本仓库中的其他所有内容适用 GNU 通用公共许可证第 2 版（仅此版本）（[LICENSE-GPL](LICENSE-GPL)）。
+- 补丁中来自 NVIDIA 驱动的代码行适用 MIT 许可证（[LICENSE-MIT](LICENSE-MIT)）。
 
-`LICENSES` 包含每个许可证的文本，`REUSE.toml` 和各文件的开头几行说明适用哪个许可证。
+补丁的 [SPDX](https://spdx.dev) 许可证标识符为 `GPL-2.0-only AND MIT`。带有 flow 的驱动包含这两部分，必须依据 GPL 再分发。详情见 [COPYRIGHT.md](COPYRIGHT.md)。
+
+GPL 是 [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 的许可证，flow 的代码源自 scx_flow。延迟关键程度评分的形式与 [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd) 中的相同。
+
+贡献的内容按照其所更改部分的许可证接受。
 
 本项目与 NVIDIA 没有关联。

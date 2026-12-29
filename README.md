@@ -182,10 +182,15 @@ Hibernation, computers with several NVIDIA cards, and programs that compute with
 
 ## License
 
-flow-gpusched is available under the [GNU General Public License, version 2 only](LICENSE), the license of scx_flow, from which its code is derived. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+This project is distributed under two licenses, each for its own part:
 
-The patches also contain lines of the NVIDIA driver, which is copyrighted by NVIDIA CORPORATION & AFFILIATES, and available under the [MIT License](LICENSES/MIT.txt). The changes leave its notices in place. A driver built with flow combines both, and names the GPL as its license to the kernel.
+- The code of flow and everything else in this repository is under the GNU General Public License, version 2 only ([LICENSE-GPL](LICENSE-GPL)).
+- The lines of the NVIDIA driver in the patches are under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
 
-`LICENSES` contains the text of each license, and `REUSE.toml` and the first lines of each file state which of them applies.
+The [SPDX](https://spdx.dev) license identifier of the patches is `GPL-2.0-only AND MIT`. A driver that was built with flow contains both parts, and has to be passed on under the GPL. See [COPYRIGHT.md](COPYRIGHT.md) for details.
+
+The GPL is the license of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), from which the code of flow is derived. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+
+Contributions are accepted under the same licenses as the part that they change.
 
 This project is not affiliated with NVIDIA.

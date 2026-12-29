@@ -182,10 +182,15 @@ Hibernasi, komputer dengan beberapa kartu NVIDIA, dan program yang menghitung de
 
 ## Lisensi
 
-flow-gpusched tersedia di bawah [GNU General Public License, hanya versi 2](LICENSE), yaitu lisensi scx_flow, yang menjadi asal kodenya. Bentuk skor kekritisan latensinya sama dengan yang ada di [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+Proyek ini didistribusikan di bawah dua lisensi, masing-masing untuk bagiannya sendiri:
 
-Patch ini juga berisi baris-baris dari driver NVIDIA, yang hak ciptanya dimiliki oleh NVIDIA CORPORATION & AFFILIATES, dan tersedia di bawah [Lisensi MIT](LICENSES/MIT.txt). Perubahan yang dibuat membiarkan pemberitahuan hak ciptanya di tempatnya. Driver yang dibangun dengan flow menggabungkan keduanya, dan menyebut GPL sebagai lisensinya kepada kernel.
+- Kode flow dan semua hal lain di repositori ini berada di bawah GNU General Public License, hanya versi 2 ([LICENSE-GPL](LICENSE-GPL)).
+- Baris-baris driver NVIDIA di dalam patch berada di bawah Lisensi MIT ([LICENSE-MIT](LICENSE-MIT)).
 
-`LICENSES` berisi teks setiap lisensi, dan `REUSE.toml` serta baris-baris pertama setiap berkas menyatakan lisensi mana yang berlaku.
+Pengenal lisensi [SPDX](https://spdx.dev) untuk patch ini adalah `GPL-2.0-only AND MIT`. Driver yang dibangun dengan flow berisi kedua bagian itu, dan harus diteruskan di bawah GPL. Lihat [COPYRIGHT.md](COPYRIGHT.md) untuk rinciannya.
+
+GPL adalah lisensi [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), yang menjadi asal kode flow. Bentuk skor kekritisan latensinya sama dengan yang ada di [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+
+Kontribusi diterima di bawah lisensi yang sama dengan bagian yang diubahnya.
 
 Proyek ini tidak berafiliasi dengan NVIDIA.
