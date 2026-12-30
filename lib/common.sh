@@ -12,6 +12,7 @@
 #   plan            what an installation does
 #   plan_removal    what an uninstallation does
 #   state           complete, partial, or none
+#   restart_is_due  whether something else runs than what is installed
 #   install WORK    add flow, or leave everything as it was
 #   uninstall       remove flow
 #   show            what is running and what is installed

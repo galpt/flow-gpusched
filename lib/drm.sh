@@ -193,18 +193,26 @@ drm_show_installed() {
     done < <(kernels_with_module gpu_sched)
 }
 
-drm_show_verdict() {
+drm_restart_is_due() {
     local running
     running=$(drm_running_version)
     case $(drm_state) in
+    complete) [[ $running != "$DRM_VERSION" ]] ;;
+    none) [[ -n $running ]] ;;
+    *) return 1 ;;
+    esac
+}
+
+drm_show_verdict() {
+    case $(drm_state) in
     complete)
-        if [[ $running == "$DRM_VERSION" ]]; then say "Flow is installed and running."
-        else say "Flow $DRM_VERSION is installed. It starts with the next restart of the computer."; fi ;;
+        if drm_restart_is_due; then say "Flow $DRM_VERSION is installed. It starts with the next restart of the computer."
+        else say "Flow is installed and running."; fi ;;
     partial)
         if [[ ${#DRM_KERNELS[@]} -eq 0 ]]; then say "Flow is installed, but there is no kernel left that it supports. Run uninstall to remove it."
         else say "Flow is only installed in part, or in another version. Run install to complete it, or uninstall to remove it."; fi ;;
     none)
-        if [[ -n $running ]]; then say "Flow is not installed any more. It still runs until the next restart of the computer."
+        if drm_restart_is_due; then say "Flow is not installed any more. It still runs until the next restart of the computer."
         else say "Flow is not installed."; fi ;;
     esac
 }

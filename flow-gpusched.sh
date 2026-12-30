@@ -142,6 +142,16 @@ uninstall_flow() {
     change_parts uninstall "${wanted[@]}"
 }
 
+advise_restart() {
+    local part
+    for part in "${CHOSEN[@]}"; do
+        "${part}_restart_is_due" || continue
+        say ""
+        say "Please save your work and restart the computer to finish."
+        return
+    done
+}
+
 main() {
     local action=${1:-} argument
     [[ $# -gt 0 ]] && shift
@@ -166,7 +176,8 @@ main() {
         only_one_at_a_time
         trap clean_up EXIT
         choose_parts || die "This computer uses nothing that flow can be added to."
-        "${action}_flow" ;;
+        "${action}_flow" || exit 1
+        advise_restart ;;
     help | -h | --help)
         usage ;;
     *)

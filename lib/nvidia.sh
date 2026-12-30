@@ -248,13 +248,21 @@ show_installed() {
     done < <(kernels_with_module nvidia)
 }
 
-show_verdict() {
+nvidia_restart_is_due() {
     local running
     running=$(running_flow)
     case $(nvidia_state) in
+    complete) [[ ${running%% *} != "$FLOW_VERSION" ]] ;;
+    none) [[ -n $running ]] ;;
+    *) return 1 ;;
+    esac
+}
+
+show_verdict() {
+    case $(nvidia_state) in
     complete)
-        if [[ ${running%% *} == "$FLOW_VERSION" ]]; then say "Flow is installed and running."
-        else say "Flow $FLOW_VERSION is installed. It starts with the next restart of the computer."; fi ;;
+        if nvidia_restart_is_due; then say "Flow $FLOW_VERSION is installed. It starts with the next restart of the computer."
+        else say "Flow is installed and running."; fi ;;
     partial)
         if [[ -n $(ready_kernels_without_driver) ]]; then
             say "$(ready_advise_to_put_back)"
@@ -270,7 +278,7 @@ show_verdict() {
         if [[ -n $(patch_file) ]]; then say "Run install to complete it, or uninstall to remove it."
         else say "The driver $DRIVER_VERSION is not supported yet, only $(supported_versions). Run uninstall to remove what is left."; fi ;;
     none)
-        if [[ -n $running ]]; then say "Flow is not installed any more. It still runs until the next restart of the computer."
+        if nvidia_restart_is_due; then say "Flow is not installed any more. It still runs until the next restart of the computer."
         else say "Flow is not installed."; fi ;;
     esac
 }
