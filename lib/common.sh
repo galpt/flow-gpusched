@@ -10,6 +10,7 @@
 #   applies         whether this computer uses it
 #   check           whether flow can be added to it here, with the reason if not
 #   plan            what an installation does
+#   plan_removal    what an uninstallation does
 #   state           complete, partial, or none
 #   install WORK    add flow, or leave everything as it was
 #   uninstall       remove flow
@@ -28,9 +29,10 @@ need_root() {
     [[ $EUID -eq 0 ]] || die "This needs root. Please run: sudo ./flow-gpusched.sh $1"
 }
 
+# Programs that DKMS starts can keep the lock for a few seconds after the end.
 only_one_at_a_time() {
     exec 9>/run/flow-gpusched.lock
-    flock -n 9 || die "flow-gpusched.sh is already running."
+    flock --wait 5 9 || die "flow-gpusched.sh is already running."
 }
 
 make_work_directory() {
@@ -56,6 +58,19 @@ need_tools() {
         command -v "$tool" >/dev/null || missing+=("$tool")
     done
     [[ ${#missing[@]} -eq 0 ]] || { warn "These programs are needed first: ${missing[*]}"; return 1; }
+}
+
+# If the kernel only loads modules with a known signature, a graphics driver that needs
+# this one would not start without it.
+can_load_modules() {
+    local key
+    [[ $(cat /sys/module/module/parameters/sig_enforce 2>/dev/null) == Y ]] ||
+        grep -qE '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown 2>/dev/null || return 0
+    for key in /var/lib/dkms/mok.pub /var/lib/shim-signed/mok/MOK.der; do
+        [[ -f $key ]] && mokutil --test-key "$key" 2>/dev/null | grep -q 'already enrolled' && return 0
+    done
+    warn "Secure Boot is on, and the key that DKMS signs modules with is not enrolled. The graphics driver would not start with the new module. Please enroll the key with mokutil, or turn Secure Boot off."
+    return 1
 }
 
 check_system() {

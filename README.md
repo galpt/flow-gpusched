@@ -77,7 +77,7 @@ For the NVIDIA driver:
 | Fedora 44 | `akmod-nvidia` from [RPM Fusion](https://rpmfusion.org/Howto/NVIDIA) |
 | Ubuntu 24.04 and 26.04 | `nvidia-dkms-620-open` |
 
-CachyOS also offers drivers that are already built for its kernels, in packages such as `linux-cachyos-nvidia-open`. Flow cannot be added to those, so `nvidia-open-dkms` has to be installed in their place. Debian 13 is not supported, since its driver is an older version.
+CachyOS also offers drivers that are already built for its kernels, in packages such as `linux-cachyos-nvidia-open`. The package `nvidia-open` of Arch Linux is of the same kind. Flow cannot be added to those. The script therefore replaces them with `nvidia-open-dkms`, which builds the same version of the driver on the computer, and with the headers of the kernels. It asks before it does so, and puts the ready-built driver back if something fails. Debian 13 is not supported, since its driver is an older version.
 
 For the GPU scheduler of Linux:
 
@@ -142,6 +142,8 @@ sudo ./flow-gpusched.sh uninstall
 ```
 
 The script builds the original NVIDIA driver again, puts the original GPU scheduler back, and removes everything that it added. The originals start with the next restart of the computer.
+
+If the script replaced a ready-built NVIDIA driver, it puts that one back. DKMS and the headers of the kernels stay installed, as other drivers can need them. If there is a kernel for which it did not replace a driver, such as one that was installed later, `nvidia-open-dkms` stays as well, without flow.
 
 ### Driver updates
 
@@ -244,7 +246,7 @@ The following was checked on a laptop with a GeForce RTX 3050 Laptop GPU, an AMD
 
 The GPU scheduler of Linux was also tested in virtual machines with a simulated graphics card. The kernel's own tests for it passed on Linux 7.3.9 and 7.4, and programs that came, went, and were killed at random lost no job. The checks of the kernel for memory and locks reported nothing about flow. One of the kernel's own tests has a memory error on both, with and without flow. The modules for CachyOS's packages of Linux 7.4-rc7 ran there as well.
 
-The script was tested in containers with Arch Linux, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. What was built there was not started on a graphics card.
+The script was tested in containers with Arch Linux, CachyOS, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. On Arch Linux and CachyOS, the ready-built NVIDIA driver was replaced and put back, and on CachyOS also after a failure and an interruption. What was built there was not started on a graphics card.
 
 With flow 5.3.19-r2 in the GPU scheduler of Linux, the laptop slept and woke up normally four times out of four while programs of 4, 12, and 100 ms per picture kept the AMD chip fully busy. The programs continued afterwards, and the waits were the same. With the release before it, 5.3.19-r1, the laptop did not wake up from the same test, neither with flow nor with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`. The scheduler without the patch has not been tested in this way. In the virtual machines, jobs reached the simulated card while it was switched off without this change, and none did with it.
 

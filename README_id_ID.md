@@ -77,7 +77,7 @@ Untuk driver NVIDIA:
 | Fedora 44 | `akmod-nvidia` dari [RPM Fusion](https://rpmfusion.org/Howto/NVIDIA) |
 | Ubuntu 24.04 dan 26.04 | `nvidia-dkms-620-open` |
 
-CachyOS juga menawarkan driver yang sudah jadi untuk kernel-kernelnya, dalam paket seperti `linux-cachyos-nvidia-open`. Flow tidak bisa ditambahkan ke paket itu, sehingga `nvidia-open-dkms` harus dipasang sebagai gantinya. Debian 13 tidak didukung, karena driver-nya adalah versi yang lebih lama.
+CachyOS juga menawarkan driver yang sudah jadi untuk kernel-kernelnya, dalam paket seperti `linux-cachyos-nvidia-open`. Paket `nvidia-open` milik Arch Linux juga sejenis. Flow tidak bisa ditambahkan ke paket-paket itu. Karena itu, skrip menggantinya dengan `nvidia-open-dkms`, yang membangun driver versi yang sama di komputer, beserta header kernelnya. Skrip bertanya terlebih dahulu, dan mengembalikan driver siap pakai itu jika ada yang gagal. Debian 13 tidak didukung, karena driver-nya adalah versi yang lebih lama.
 
 Untuk penjadwal GPU milik Linux:
 
@@ -142,6 +142,8 @@ sudo ./flow-gpusched.sh uninstall
 ```
 
 Skrip membangun ulang driver NVIDIA asli, mengembalikan penjadwal GPU asli, dan menghapus semua yang ditambahkannya. Versi asli mulai bekerja setelah komputer dinyalakan ulang.
+
+Jika skrip telah mengganti driver NVIDIA yang siap pakai, driver itu dikembalikan. DKMS dan header kernel tetap terpasang, karena driver lain bisa membutuhkannya. Jika ada kernel yang driver-nya tidak diganti oleh skrip, seperti kernel yang dipasang kemudian, `nvidia-open-dkms` juga tetap terpasang, tanpa flow.
 
 ### Pembaruan driver
 
@@ -244,7 +246,7 @@ Hal-hal berikut diperiksa pada laptop dengan GeForce RTX 3050 Laptop GPU, AMD Ra
 
 Penjadwal GPU milik Linux juga diuji di mesin virtual dengan kartu grafis tiruan. Pengujian milik kernel sendiri untuk penjadwal ini lulus di Linux 7.3.9 dan 7.4, dan program-program yang datang, pergi, dan dihentikan secara acak tidak kehilangan satu pekerjaan pun. Pemeriksaan memori dan penguncian milik kernel tidak melaporkan apa pun tentang flow. Salah satu pengujian milik kernel memiliki kesalahan memori di keduanya, dengan maupun tanpa flow. Modul untuk paket Linux 7.4-rc7 dari CachyOS juga berjalan di sana.
 
-Skrip diuji di dalam container dengan Arch Linux, Fedora 44, Ubuntu 24.04, dan Ubuntu 26.04. Di sana, kedua bagian dibangun dan dipasang dengan flow lalu dicopot lagi sejauh distribusi itu didukung, dan semua berkas sama seperti semula sesudahnya. Pembangunan yang gagal, pemasangan yang terputus, pembaruan driver, dan kernel baru juga dicoba, meskipun tidak di setiap distribusi. Hasil pembangunan di sana tidak dijalankan pada kartu grafis.
+Skrip diuji di dalam container dengan Arch Linux, CachyOS, Fedora 44, Ubuntu 24.04, dan Ubuntu 26.04. Di sana, kedua bagian dibangun dan dipasang dengan flow lalu dicopot lagi sejauh distribusi itu didukung, dan semua berkas sama seperti semula sesudahnya. Pembangunan yang gagal, pemasangan yang terputus, pembaruan driver, dan kernel baru juga dicoba, meskipun tidak di setiap distribusi. Di Arch Linux dan CachyOS, driver NVIDIA siap pakai diganti dan dikembalikan, dan di CachyOS juga setelah kegagalan dan interupsi. Hasil pembangunan di sana tidak dijalankan pada kartu grafis.
 
 Dengan flow 5.3.19-r2 di penjadwal GPU milik Linux, laptop tidur dan bangun secara normal empat kali dari empat percobaan ketika program-program dengan 4, 12, dan 100 ms per gambar membuat chip AMD sibuk sepenuhnya. Program-program itu tetap berjalan sesudahnya, dan waktu tunggunya tetap sama. Dengan rilis sebelumnya, 5.3.19-r1, laptop tidak bangun kembali dari pengujian yang sama, baik dengan flow maupun dengan kebijakan bawaan dari penjadwal yang sudah di-patch, `gpu_sched.sched_policy=1`. Penjadwal tanpa patch belum diuji dengan cara ini. Di mesin virtual, tanpa perubahan ini ada pekerjaan yang sampai ke kartu tiruan ketika kartu itu sudah dimatikan, dan dengan perubahan ini tidak ada.
 

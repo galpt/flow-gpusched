@@ -29,6 +29,8 @@ source "$HERE/lib/nvidia/source.sh"
 source "$HERE/lib/nvidia/dkms.sh"
 # shellcheck source=lib/nvidia/akmods.sh
 source "$HERE/lib/nvidia/akmods.sh"
+# shellcheck source=lib/nvidia/ready_built.sh
+source "$HERE/lib/nvidia/ready_built.sh"
 
 BACKEND=
 DRIVER_VERSION=
@@ -45,6 +47,7 @@ backend() {
 
 nvidia_find() {
     local name
+    BACKEND= DRIVER_VERSION= KERNELS=()
     for name in "${BACKENDS[@]}"; do
         if "${name}_present"; then
             BACKEND=$name
@@ -54,15 +57,16 @@ nvidia_find() {
     done
     [[ -n $DRIVER_VERSION ]] || DRIVER_VERSION=$(other_driver_version)
     FLOW_VERSION=$(flow_version_of "$(patch_file)")
-    [[ -z $BACKEND ]] || mapfile -t KERNELS < <(backend kernels)
+    if [[ -n $BACKEND ]]; then mapfile -t KERNELS < <(backend kernels); else ready_find; fi
 }
 
 nvidia_applies() { [[ -n $DRIVER_VERSION || -n $(old_configurations) ]]; }
 
 # A driver can also come ready-built, or from a package with a name of its own, as
-# on Debian.
+# on Debian. The files of the running kernel are gone if it was updated since the start.
 other_driver_version() {
     modinfo -F version nvidia 2>/dev/null ||
+        modinfo -k "$(kernels_with_module nvidia | sort -V | tail -n 1)" -F version nvidia 2>/dev/null ||
         dkms status 2>/dev/null | sed -nE 's#^nvidia[a-z-]*/([0-9.]+).*#\1#p' | sort -V | tail -n 1
 }
 
@@ -85,6 +89,11 @@ nvidia_check() {
     [[ -n $DRIVER_VERSION ]] || { warn "No NVIDIA driver was found. Please install it first. $(package_advice)"; return 1; }
     [[ -n $(patch_file) ]] ||
         { warn "The NVIDIA driver $DRIVER_VERSION is not supported yet, only $(supported_versions). Please open an issue to ask for it: $ISSUES"; return 1; }
+    if [[ -z $BACKEND ]] && ready_present; then
+        ready_check
+        return
+    fi
+    [[ -z $(ready_kernels_without_driver) ]] || { warn "$(ready_advise_to_put_back)"; return 1; }
     [[ -n $BACKEND ]] || { warn "Flow cannot be added to the package that this NVIDIA driver came from. $(package_advice)"; return 1; }
     backend is_open || { warn "This is NVIDIA's closed driver. Flow needs the open one. $(package_advice)"; return 1; }
     [[ ${#KERNELS[@]} -gt 0 ]] || { warn "The driver was not built for any kernel yet. Please install the headers of your kernel first."; return 1; }
@@ -105,7 +114,22 @@ package_advice() {
 
 remove_store() { rm -rf "${STORE:?}"; }
 
-nvidia_plan() { say "This builds the NVIDIA driver $DRIVER_VERSION again, with flow $FLOW_VERSION."; }
+# Fails if there was no ready-built driver before, or if it cannot be put back.
+put_ready_built_back() {
+    ready_was_replaced && ready_put_back || return 1
+    remove_store
+    nvidia_find
+}
+
+nvidia_plan() {
+    [[ -n $BACKEND ]] || ready_plan
+    say "This builds the NVIDIA driver $DRIVER_VERSION again, with flow $FLOW_VERSION."
+}
+
+nvidia_plan_removal() {
+    say "This removes flow from the $(nvidia_title)."
+    ! ready_was_replaced || say "It also puts the ready-built driver back that flow replaced."
+}
 
 # Builds the driver for the kernels that had it at the start, with or without flow.
 rebuild_all() {
@@ -124,7 +148,8 @@ rebuild_all() {
 nvidia_take_back() {
     warn "Going back to the NVIDIA driver without flow."
     backend remove
-    if rebuild_all; then
+    if put_ready_built_back; then :
+    elif rebuild_all; then
         remove_store
         warn "The NVIDIA driver is the original one again."
     else
@@ -134,7 +159,16 @@ nvidia_take_back() {
 }
 
 nvidia_install() {
-    backend prepare "$1" || return 1
+    local replaced=0
+    if [[ -z $BACKEND ]]; then
+        ready_replace || return 1
+        nvidia_find
+        replaced=1
+    fi
+    if ! backend prepare "$1"; then
+        [[ $replaced -eq 0 ]] || put_ready_built_back
+        return 1
+    fi
     if backend set_up "$1" && rebuild_all && [[ $(nvidia_state) == complete ]]; then
         return 0
     fi
@@ -144,6 +178,7 @@ nvidia_install() {
 nvidia_uninstall() {
     [[ -n $BACKEND ]] && backend remove
     remove_configuration
+    ! put_ready_built_back || return 0
     if [[ -n $(kernels_with_flow) ]]; then
         [[ -n $BACKEND ]] || { warn "The package that builds the driver is gone. Please reinstall the NVIDIA driver package."; return 1; }
         rebuild_all || { warn "The original driver could not be built. Please reinstall the NVIDIA driver package before you restart."; return 1; }
@@ -202,6 +237,8 @@ show_installed() {
     fi
     if [[ -n $BACKEND ]]; then
         say "Installed driver:  $DRIVER_VERSION, built by $(backend describe)"
+    elif ready_present; then
+        say "Installed driver:  $DRIVER_VERSION, ready-built, from $(ready_packages | paste -sd ' ')"
     else
         say "Installed driver:  $DRIVER_VERSION, from a package that flow cannot be added to"
     fi
@@ -219,6 +256,10 @@ show_verdict() {
         if [[ ${running%% *} == "$FLOW_VERSION" ]]; then say "Flow is installed and running."
         else say "Flow $FLOW_VERSION is installed. It starts with the next restart of the computer."; fi ;;
     partial)
+        if [[ -n $(ready_kernels_without_driver) ]]; then
+            say "$(ready_advise_to_put_back)"
+            return
+        fi
         if [[ -z $(kernels_with_flow) ]]; then
             say "Flow was installed, but the driver does not contain it, because it was updated since or the installation was interrupted."
         elif [[ -n $BACKEND ]] && ! backend is_set_up; then
@@ -249,8 +290,8 @@ nvidia_state() {
     done < <(kernels_to_cover)
     [[ -n $BACKEND ]] && backend is_set_up && set_up=1
 
-    if [[ $set_up -eq 1 && $total -gt 0 && $current -eq $total ]]; then echo complete
-    elif [[ $set_up -eq 1 || $any -eq 1 || -n $(old_configurations) || -e $STORE ]]; then echo partial
+    if [[ $set_up -eq 1 && $total -gt 0 && $current -eq $total && -z $(ready_kernels_without_driver) ]]; then echo complete
+    elif [[ $set_up -eq 1 || $any -eq 1 || -n $(old_configurations) || -e $STORE ]] || ready_was_replaced; then echo partial
     else echo none; fi
 }
 

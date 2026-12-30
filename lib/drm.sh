@@ -21,6 +21,7 @@ drm_title() { printf 'GPU scheduler of Linux'; }
 
 drm_find() {
     local file
+    DRM_SERIES=
     for file in "$DRM_PATCHES"/*.patch; do
         DRM_SERIES+="${DRM_SERIES:+ }$(basename "$file" .patch)"
         DRM_VERSION=$(sed -n 's/^+#define DRM_SCHED_FLOW_VERSION "\(.*\)"$/\1/p' "$file")
@@ -60,23 +61,12 @@ drm_check() {
         return 1
     fi
     need_tools dkms patch make || return 1
-    drm_can_load
-}
-
-# If the kernel only loads modules with a known signature, a graphics driver that needs
-# this one would not start without it.
-drm_can_load() {
-    local key
-    [[ $(cat /sys/module/module/parameters/sig_enforce 2>/dev/null) == Y ]] ||
-        grep -qE '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown 2>/dev/null || return 0
-    for key in /var/lib/dkms/mok.pub /var/lib/shim-signed/mok/MOK.der; do
-        [[ -f $key ]] && mokutil --test-key "$key" 2>/dev/null | grep -q 'already enrolled' && return 0
-    done
-    warn "Secure Boot is on, and the key that DKMS signs modules with is not enrolled. The graphics driver would not start with the new module. Please enroll the key with mokutil, or turn Secure Boot off."
-    return 1
+    can_load_modules
 }
 
 drm_plan() { say "This builds the GPU scheduler of Linux (gpu-sched) with flow $DRM_VERSION, for ${DRM_KERNELS[*]}."; }
+
+drm_plan_removal() { say "This removes flow from the $(drm_title)."; }
 
 # The hooks of some distributions tell the name from the version by the last dash.
 drm_package_version() { printf '%s' "${DRM_VERSION//-/.}"; }

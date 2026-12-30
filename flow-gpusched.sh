@@ -76,6 +76,7 @@ change_parts() {
     local step=$1 part failed=0
     shift
     confirm || { say "Nothing was changed."; return 1; }
+    clean_up
     make_work_directory
     trap 'warn "Interrupted. Run install to finish an installation, or uninstall to go back."; exit 130' INT TERM
     for part in "$@"; do
@@ -87,24 +88,43 @@ change_parts() {
 }
 
 install_flow() {
-    local part refused=0 present=0 wanted=()
+    local part reason present=0 wanted=() refused=() reasons=()
     check_system
     for part in "${CHOSEN[@]}"; do
         if [[ $("${part}_state") == complete ]]; then
             say "Flow is already in the $("${part}_title")."
             present=1
-        elif "${part}_check"; then wanted+=("$part")
-        else refused=1; fi
+        elif reason=$("${part}_check" 2>&1); then wanted+=("$part")
+        else
+            refused+=("$part")
+            reasons+=("$reason")
+        fi
     done
     if [[ ${#wanted[@]} -eq 0 ]]; then
-        [[ $refused -eq 0 || $present -eq 1 ]] || die "Nothing was changed."
+        [[ ${#refused[@]} -eq 0 ]] || warn "$(printf '%s\n' "${reasons[@]}")"
+        [[ ${#refused[@]} -eq 0 || $present -eq 1 ]] || die "Nothing was changed."
         show_status
         say "There is nothing to install."
         return 0
     fi
 
     for part in "${wanted[@]}"; do "${part}_plan"; done
-    change_parts install "${wanted[@]}"
+    change_parts install "${wanted[@]}" || return 1
+    [[ ${#refused[@]} -eq 0 ]] || install_refused "${refused[@]}"
+}
+
+# One part can bring what another one was missing, such as the headers of a kernel.
+install_refused() {
+    local part failed=0
+    for part in "$@"; do
+        "${part}_find"
+        say ""
+        if "${part}_check"; then
+            "${part}_plan"
+            change_parts install "$part" || failed=1
+        fi
+    done
+    return "$failed"
 }
 
 uninstall_flow() {
@@ -118,7 +138,7 @@ uninstall_flow() {
         return 0
     fi
 
-    for part in "${wanted[@]}"; do say "This removes flow from the $("${part}_title")."; done
+    for part in "${wanted[@]}"; do "${part}_plan_removal"; done
     change_parts uninstall "${wanted[@]}"
 }
 
