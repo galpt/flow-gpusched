@@ -103,6 +103,8 @@ To choose one part, its name can be added, as in `sudo ./flow-gpusched.sh instal
 
 For the NVIDIA driver on Fedora and Ubuntu, the script also downloads the source of the driver from NVIDIA, about 25 MB, and compares it with a known checksum.
 
+On a laptop with a Ryzen 7 6800H and one kernel, the GPU scheduler was installed in about 20 seconds, and compiling the NVIDIA driver took about one minute. It takes longer with a slower processor, and with each further kernel. Uninstalling the NVIDIA part should take about as long as installing it, since the original driver is compiled again.
+
 ### Checking whether flow is installed
 
 ```sh

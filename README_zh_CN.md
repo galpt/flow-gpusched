@@ -103,6 +103,8 @@ sudo ./flow-gpusched.sh install
 
 对于 Fedora 和 Ubuntu 上的 NVIDIA 驱动，脚本还会从 NVIDIA 下载约 25 MB 的驱动源代码，并与已知的校验和进行比较。
 
+在一台配备 Ryzen 7 6800H、只有一个内核的笔记本电脑上，安装 GPU 调度器用了大约 20 秒，编译 NVIDIA 驱动用了大约一分钟。处理器越慢、内核越多，所需时间越长。卸载 NVIDIA 部分所需的时间应与安装大致相同，因为需要重新编译原来的驱动。
+
 ### 检查是否已安装 flow
 
 ```sh

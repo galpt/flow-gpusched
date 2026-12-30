@@ -103,6 +103,8 @@ Untuk memilih satu bagian saja, namanya bisa ditambahkan, seperti `sudo ./flow-g
 
 Untuk driver NVIDIA di Fedora dan Ubuntu, skrip juga mengunduh kode sumber driver dari NVIDIA, sekitar 25 MB, dan membandingkannya dengan checksum yang sudah diketahui.
 
+Di sebuah laptop dengan Ryzen 7 6800H dan satu kernel, penjadwal GPU terpasang dalam waktu sekitar 20 detik, dan kompilasi driver NVIDIA memakan waktu sekitar satu menit. Waktunya lebih lama dengan prosesor yang lebih lambat, dan dengan setiap kernel tambahan. Pencopotan bagian NVIDIA seharusnya memakan waktu yang kurang lebih sama dengan pemasangannya, karena driver asli dikompilasi lagi.
+
 ### Memeriksa apakah flow terpasang
 
 ```sh
