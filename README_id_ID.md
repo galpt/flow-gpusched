@@ -127,6 +127,8 @@ Flow is installed and running.
 
 Jawabannya berasal dari driver dan penjadwal itu sendiri, bukan dari catatan yang ditinggalkan oleh pemasangan. *Running* berarti yang sedang dipakai, yang menyebutkan versi flow-nya di `/proc/driver/nvidia/flow` dan `/sys/module/gpu_sched/version`. *Installed* berarti yang akan dipakai setelah komputer dinyalakan ulang, dan baris-baris di bawahnya menunjukkan untuk setiap kernel apakah berkasnya berisi flow. Keduanya berbeda di antara pemasangan dan penyalaan ulang sesudahnya.
 
+Angka setelah `5.3.19`, yaitu versi scx_flow, menghitung rilis setiap bagian secara terpisah, sehingga angka kedua bagian bisa berbeda.
+
 Untuk dipakai di skrip lain, status keluarnya adalah 0 jika flow terpasang, 3 jika tidak, dan 4 jika flow hanya terpasang sebagian atau dalam versi lain. Bagian yang tidak didukung di komputer itu tidak dihitung.
 
 `install` dan `uninstall` melakukan pemeriksaan yang sama terlebih dahulu. Keduanya tidak mengubah apa pun jika flow sudah terpasang, atau memang tidak ada.

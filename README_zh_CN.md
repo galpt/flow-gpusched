@@ -127,6 +127,8 @@ Flow is installed and running.
 
 结果来自驱动和调度器本身，而不是安装时留下的记录。*Running* 表示当前正在使用的版本，它在 `/proc/driver/nvidia/flow` 和 `/sys/module/gpu_sched/version` 中给出其 flow 版本。*Installed* 表示下次重启后将使用的版本，其下方各行显示每个内核的文件是否包含 flow。在安装之后、重启之前，两者并不相同。
 
+`5.3.19` 是 scx_flow 的版本，其后的数字是各部分各自的发布次数，因此两个部分的数字可能不同。
+
 为便于在其他脚本中使用，如果已安装 flow，退出状态为 0；未安装则为 3；仅部分安装或安装了其他版本则为 4。计算机上不受支持的部分不计算在内。
 
 `install` 和 `uninstall` 会先进行同样的检查。如果 flow 已经安装，或本来就不存在，它们不会更改任何内容。

@@ -127,6 +127,8 @@ Flow is installed and running.
 
 The answer comes from the driver and the scheduler themselves, and not from a note that the installation left behind. What is *running* is in use now, and tells its version of flow in `/proc/driver/nvidia/flow` and `/sys/module/gpu_sched/version`. What is *installed* is what the next restart will use, and the lines below it show for each kernel whether its file contains flow. The two differ between an installation and the restart after it.
 
+The number after `5.3.19`, the version of scx_flow, counts the releases of each part on its own, so the two parts can have different ones.
+
 For use in other scripts, the exit status is 0 if flow is installed, 3 if it is not, and 4 if it is only installed in part or in another version. A part that is not supported on the computer does not count.
 
 `install` and `uninstall` make the same check first. They change nothing if flow is already installed, or not there.
