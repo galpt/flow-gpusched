@@ -153,6 +153,13 @@ sudo ./flow-gpusched.sh uninstall
 | Fedora | `sudo dnf versionlock add 'akmod-nvidia*' 'xorg-x11-drv-nvidia*'` |
 | Ubuntu | `sudo apt-mark hold`，后接已安装的 `nvidia` 和 `libnvidia` 软件包名称 |
 
+> [!TIP]
+> 在 CachyOS 和 Arch Linux 上，只需在 `/etc/pacman.conf` 的 `[options]` 部分写一行。此后 `sudo pacman -Syu` 会跳过这些软件包，并更新其他所有软件包，包括内核。如果安装了 `lib32-nvidia-utils` 或 `nvidia-settings`，也必须把它们加入这一行。
+>
+> ```
+> IgnorePkg = nvidia-open-dkms nvidia-utils
+> ```
+
 驱动更新也可能修复安全问题，而且旧驱动可能无法为新得多的内核编译。因此，保留旧驱动的时间不应超过新版本得到支持所需的时间。
 
 ### 内核更新

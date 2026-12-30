@@ -153,6 +153,13 @@ The driver packages can be kept from being updated. All packages of the driver h
 | Fedora | `sudo dnf versionlock add 'akmod-nvidia*' 'xorg-x11-drv-nvidia*'` |
 | Ubuntu | `sudo apt-mark hold` with the names of the installed `nvidia` and `libnvidia` packages |
 
+> [!TIP]
+> On CachyOS and Arch Linux, one line in the `[options]` section of `/etc/pacman.conf` is enough. `sudo pacman -Syu` then skips these packages, and updates everything else, including the kernel. If `lib32-nvidia-utils` or `nvidia-settings` is installed, it has to be added to the line.
+>
+> ```
+> IgnorePkg = nvidia-open-dkms nvidia-utils
+> ```
+
 Driver updates can also fix security problems, and an old driver may not build for a much newer kernel. The driver should therefore not be held back for longer than it takes until the newer version is supported.
 
 ### Kernel updates

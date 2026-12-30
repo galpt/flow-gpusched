@@ -153,6 +153,13 @@ Paket-paket driver bisa ditahan agar tidak diperbarui. Semua paket driver harus 
 | Fedora | `sudo dnf versionlock add 'akmod-nvidia*' 'xorg-x11-drv-nvidia*'` |
 | Ubuntu | `sudo apt-mark hold` dengan nama paket-paket `nvidia` dan `libnvidia` yang terpasang |
 
+> [!TIP]
+> Di CachyOS dan Arch Linux, satu baris di bagian `[options]` pada `/etc/pacman.conf` sudah cukup. `sudo pacman -Syu` kemudian melewati paket-paket ini, dan memperbarui yang lainnya, termasuk kernel. Jika `lib32-nvidia-utils` atau `nvidia-settings` terpasang, paket itu harus ditambahkan ke baris tersebut.
+>
+> ```
+> IgnorePkg = nvidia-open-dkms nvidia-utils
+> ```
+
 Pembaruan driver juga bisa memperbaiki masalah keamanan, dan driver lama mungkin tidak bisa dibangun untuk kernel yang jauh lebih baru. Karena itu, driver sebaiknya tidak ditahan lebih lama daripada waktu yang dibutuhkan sampai versi yang lebih baru didukung.
 
 ### Pembaruan kernel
