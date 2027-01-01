@@ -74,6 +74,9 @@ patch_file() {
     [[ -n $DRIVER_VERSION && -f $PATCHES/$DRIVER_VERSION.patch ]] && printf '%s' "$PATCHES/$DRIVER_VERSION.patch"
 }
 
+# Fixes for errors of the driver itself, which NVIDIA has not released yet, in order
+fixes_files() { compgen -G "$PATCHES/fixes/$DRIVER_VERSION/*.patch"; }
+
 supported_versions() {
     local file
     for file in "$PATCHES"/*.patch; do

@@ -115,9 +115,9 @@ This works without root access, and changes nothing. The output on a computer wh
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r1, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -223,6 +223,17 @@ The drivers `xe` and `nouveau` use a scheduler of their own for each program, so
 
 `patches/nvidia` has a patch for each supported version of the driver. In these patches, flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver.
 
+`patches/nvidia/fixes` has fixes for errors of the driver itself that NVIDIA has not released yet. The errors appear mostly in games, and when the memory of the card is almost full, and users of many graphics cards [reported them to NVIDIA](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540). For 620.85.02, there are four fixes:
+
+| Fix | Error | Author |
+| --- | --- | --- |
+| `1-failed-mappings.patch` | The whole desktop freezes, or the kernel crashes, after a mapping of memory has failed | [Bruno Magalhães](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542) |
+| `2-partial-unmaps.patch` | `Failed to insert new mapping node` in the kernel log, after a program has unmapped a part of its memory | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1705) |
+| `3-shifted-unmaps.patch` | `can't update VA space for mapping`, after a request to unmap memory with an address that is slightly too high | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1706) |
+| `4-replaced-mappings.patch` | `can't update VA space for mapping`, when the same memory is mapped again with other flags | flow-gpusched, from [a trace by Fardouk-14](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542#issuecomment-8255828975) |
+
+The script leaves a fix out if the source of the distribution already has it, as CachyOS has for the first one.
+
 `patches/linux` has a patch for each supported series of Linux, and `sources` has the files of the scheduler that it applies to, as they were published with Linux 7.3.11 and 7.4. Flow is in `sched_flow_calc.h` for the formulas, `sched_flow.c` for the decisions, and `sched_suspend.c` for the work before a suspend. The structures that drivers share with the scheduler stay the same, so only the scheduler has to be built, and not the whole kernel. The build stops if a kernel has different ones.
 
 The script does not change the source in the NVIDIA driver package. What it adds depends on how the distribution builds the driver:
@@ -248,6 +259,8 @@ The GPU scheduler of Linux was also tested in virtual machines with a simulated 
 
 The script was tested in containers with Arch Linux, CachyOS, Fedora 44, Ubuntu 24.04, and Ubuntu 26.04. There, both parts were built and installed with flow and removed again as far as the distribution is supported, and all files were the same afterwards. A failed build, an interrupted installation, an update of the driver, and a new kernel were tried as well, although not on every distribution. On Arch Linux and CachyOS, the ready-built NVIDIA driver was replaced and put back, and on CachyOS also after a failure and an interruption. What was built there was not started on a graphics card.
 
+The fix for freezes was checked with the test of its author, which runs the code of the driver without a graphics card. The test never ended with the original source of 620.85.02, and passed with the fix. The other fixes were checked on the GeForce RTX 3050 Laptop GPU with a program that sends the driver the requests that led to the errors. The driver carried them out, and still refused those that must fail. A game then ran for 15 minutes, for more than four of them with the memory of the card almost full, and the kernel log had none of the errors.
+
 With flow 5.3.19-r2 in the GPU scheduler of Linux, the laptop slept and woke up normally four times out of four while programs of 4, 12, and 100 ms per picture kept the AMD chip fully busy. The programs continued afterwards, and the waits were the same. With the release before it, 5.3.19-r1, the laptop did not wake up from the same test, neither with flow nor with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`. The scheduler without the patch has not been tested in this way. In the virtual machines, jobs reached the simulated card while it was switched off without this change, and none did with it.
 
 Hibernation, computers with several NVIDIA cards, programs that compute with CUDA, and other drivers than `amdgpu` have not been tested.
@@ -255,6 +268,7 @@ Hibernation, computers with several NVIDIA cards, programs that compute with CUD
 ## Limitations
 
 - The patches have only been used with two graphics cards.
+- The fixes in `patches/nvidia/fixes` cover the known causes of the errors above. Other causes are possible. An issue with the kernel log helps to find them.
 - The suspend of a computer whose AMD graphics card is busy has only been tested on one laptop. Without flow, or with 5.3.19-r1, it is safer to close games and other programs that draw a lot before a suspend.
 - Flow cannot shorten a step of a picture that the card does not interrupt. With the GPU scheduler of Linux, that is a whole job. Next to heavy programs, pictures of a light program can therefore still be late.
 - On an NVIDIA card, a program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.

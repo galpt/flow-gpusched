@@ -10,6 +10,18 @@ SPDX-FileCopyrightText = [
 SPDX-License-Identifier = "GPL-2.0-only AND MIT"
 precedence = "override"
 
+# Fixes for errors of the driver. They contain nothing of flow.
+[[annotations]]
+path = "patches/nvidia/fixes/**"
+SPDX-FileCopyrightText = [
+    "Copyright (c) 2026 Bruno Magalhães",
+    "Copyright (c) 2026 yzhelezko",
+    "Copyright (c) 2026 Galih Tama <galpt@v.recipes>",
+    "Copyright (c) 1997-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.",
+]
+SPDX-License-Identifier = "MIT"
+precedence = "override"
+
 [[annotations]]
 path = "patches/linux/*.patch"
 SPDX-FileCopyrightText = [

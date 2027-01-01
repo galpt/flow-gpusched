@@ -1,0 +1,190 @@
+Replace a mapping when the same memory is mapped again with other flags
+
+To change the flags of a mapping, NVIDIA's Vulkan driver unmaps it and maps the same
+memory again at the same address. Its unmap request can have a wrong address. The
+old mapping then stays and is in the way of the new one, which fails with "can't
+update VA space for mapping". The request for the new mapping now removes the old
+one, if both are for the same part of the same memory at the same address.
+
+Author: Galih Tama <galpt@v.recipes>
+The sequence of requests was found by Fardouk-14, maseckt, and yzhelezko on GitHub.
+Link: https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542#issuecomment-8255828975
+
+diff --git a/src/nvidia/inc/kernel/rmapi/rmapi_specific.h b/src/nvidia/inc/kernel/rmapi/rmapi_specific.h
+index 8e82171..4590239 100644
+--- a/src/nvidia/inc/kernel/rmapi/rmapi_specific.h
++++ b/src/nvidia/inc/kernel/rmapi/rmapi_specific.h
+@@ -101,4 +101,20 @@ NvBool virtmemNormalizeShiftedFullUnmap(RsResource *pMapperResource,
+                                         NvU64 *pUnmapDmaOffset,
+                                         NvU64 unmapSize);
+ 
++/**
++ * Find the live mapping that a map request is meant to replace: the same part of
++ * the same memory, at the same address, but with other flags.
++ *
++ * @param[in]    pMapperRef        Mapper (expected to be VirtualMemory)
++ * @param[in]    pMappableRef      Memory that is to be mapped
++ * @param[in]    pContextRef       Device of the request
++ * @param[in]    pParams           The request, after serverInterMap_Prologue()
++ *
++ * @return the mapping, or NULL if the request replaces none.
++ */
++RsInterMapping *virtmemFindReplacedMapping(RsResourceRef *pMapperRef,
++                                           RsResourceRef *pMappableRef,
++                                           RsResourceRef *pContextRef,
++                                           const RS_INTER_MAP_PARAMS *pParams);
++
+ #endif // _RMAPI_SPECIFIC_H
+diff --git a/src/nvidia/src/kernel/mem_mgr/virtual_mem.c b/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
+index 9c5a750..43f36a3 100644
+--- a/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
++++ b/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
+@@ -2157,6 +2157,84 @@ virtmemNormalizeShiftedFullUnmap
+     return NV_TRUE;
+ }
+ 
++static NvBool
++_virtmemFlagsAllowReplacement
++(
++    NvU32 flags
++)
++{
++    return FLD_TEST_DRF(OS46, _FLAGS, _KERNEL_MAPPING, _NONE, flags) &&
++           FLD_TEST_DRF(OS46, _FLAGS, _P2P_ENABLE, _NONE, flags) &&
++           FLD_TEST_DRF(OS46, _FLAGS, _PAGE_KIND_OVERRIDE, _NO, flags) &&
++           FLD_TEST_DRF(OS46, _FLAGS, _DMA_UNICAST_REUSE_ALLOC, _FALSE, flags);
++}
++
++/*!
++ * @brief Find the live mapping that a map request is meant to replace.
++ *
++ * To change the flags of a mapping, the Vulkan driver unmaps it and maps the same
++ * memory again. Its unmap request can have a wrong address, finds nothing, and
++ * leaves the old mapping in the way of the new one.
++ */
++RsInterMapping *
++virtmemFindReplacedMapping
++(
++    RsResourceRef             *pMapperRef,
++    RsResourceRef             *pMappableRef,
++    RsResourceRef             *pContextRef,
++    const RS_INTER_MAP_PARAMS *pParams
++)
++{
++    const RS_INTER_MAP_PRIVATE *pPrivate = pParams->pPrivate;
++    VirtualMemory              *pVirtualMemory = dynamicCast(pMapperRef->pResource, VirtualMemory);
++    RsInterMappingMap          *pInterMappings;
++    RsInterMapping             *pMapping;
++    CLI_DMA_MAPPING_INFO       *pDmaMappingInfo;
++    NvU64                       vaStart = 0ULL;
++    NvU64                       vaSize = 0ULL;
++    NvU64                       address = pParams->dmaOffset;
++
++    if ((pVirtualMemory == NULL) || !pVirtualMemory->bReserveVaOnAlloc ||
++        _virtmemUsesHostManagedVas(pVirtualMemory) ||
++        (pPrivate == NULL) || pPrivate->bSubdeviceHandleProvided)
++    {
++        return NULL;
++    }
++
++    if (FLD_TEST_DRF(OS46, _FLAGS, _DMA_OFFSET_FIXED, _FALSE, pParams->flags))
++    {
++        virtmemGetAddressAndSize(pVirtualMemory, &vaStart, &vaSize);
++        if (!portSafeAddU64(vaStart, pParams->dmaOffset, &address))
++            return NULL;
++    }
++
++    pInterMappings = mapFind(&pMapperRef->interMappingContextMap, pContextRef->hResource);
++    if (pInterMappings == NULL)
++        return NULL;
++
++    pMapping = mapFind(pInterMappings, address);
++    if ((pMapping == NULL) || (pMapping->pMappableRef != pMappableRef) ||
++        (pMapping->size != pParams->length) || (pMapping->pMemDesc != NULL) ||
++        ((pMapping->flags == pParams->flags) && (pMapping->flags2 == pParams->flags2)) ||
++        !_virtmemFlagsAllowReplacement(pMapping->flags) ||
++        !_virtmemFlagsAllowReplacement(pParams->flags))
++    {
++        return NULL;
++    }
++
++    pDmaMappingInfo = intermapGetDmaMapping(pVirtualMemory, address);
++    if (_virtmemMappingForbidsPartialUnmap(pVirtualMemory, pMappableRef->pResource, pDmaMappingInfo) ||
++        (pDmaMappingInfo->DmaOffset != address) ||
++        (pDmaMappingInfo->pMemDesc->Size != pParams->length) ||
++        (pDmaMappingInfo->pMemDesc->_pParentDescriptor != pPrivate->pSrcMemDesc) ||
++        (pDmaMappingInfo->pMemDesc->subMemOffset != pParams->offset))
++    {
++        return NULL;
++    }
++
++    return pMapping;
++}
++
+ /*!
+  * @brief return address and size of a VirtualMemory object
+  */
+diff --git a/src/nvidia/src/libraries/resserv/src/rs_server.c b/src/nvidia/src/libraries/resserv/src/rs_server.c
+index c2078bd..0bec3e3 100644
+--- a/src/nvidia/src/libraries/resserv/src/rs_server.c
++++ b/src/nvidia/src/libraries/resserv/src/rs_server.c
+@@ -2240,6 +2240,48 @@ _serverInitInterUnmapPrivateFromInterMapPrivate
+     pUnmapPrivate->gpuMask = pMapPrivate->gpuMask;
+     pUnmapPrivate->bSubdeviceHandleProvided = pMapPrivate->bSubdeviceHandleProvided;
+ }
++
++static NV_STATUS serverInterUnmapMapping(RsServer *, RsClient *, RsResourceRef *, RsInterMapping *,
++                                         RS_INTER_UNMAP_PARAMS *, NvBool);
++
++//
++// Removes the mapping that a map request replaces, if there is one. If that fails,
++// the mapping stays, and the request fails because of it.
++//
++static void
++_serverInterUnmapReplaced
++(
++    RsServer            *pServer,
++    RsClient            *pClient,
++    RsResourceRef       *pMapperRef,
++    RsResourceRef       *pMappableRef,
++    RsResourceRef       *pContextRef,
++    RS_INTER_MAP_PARAMS *pParams
++)
++{
++    RsInterMapping *pMapping = virtmemFindReplacedMapping(pMapperRef, pMappableRef,
++                                                          pContextRef, pParams);
++    RS_INTER_UNMAP_PARAMS  unmapParams;
++    RS_INTER_UNMAP_PRIVATE unmapPrivate;
++
++    if (pMapping == NULL)
++        return;
++
++    _serverInitInterUnmapPrivateFromInterMapPrivate(&unmapPrivate, pParams->pPrivate);
++
++    portMemSet(&unmapParams, 0, sizeof(unmapParams));
++    unmapParams.hClient   = pParams->hClient;
++    unmapParams.hMapper   = pParams->hMapper;
++    unmapParams.hDevice   = pParams->hDevice;
++    unmapParams.dmaOffset = pMapping->dmaOffset;
++    unmapParams.size      = pMapping->size;
++    unmapParams.pLockInfo = pParams->pLockInfo;
++    unmapParams.pSecInfo  = pParams->pSecInfo;
++    unmapParams.pPrivate  = &unmapPrivate;
++
++    NV_ASSERT_OK(serverInterUnmapMapping(pServer, pClient, pMapperRef, pMapping,
++                                         &unmapParams, NV_TRUE));
++}
+ #endif
+ 
+ NV_STATUS
+@@ -2332,6 +2374,10 @@ serverInterMap
+     if (status != NV_OK)
+         goto done;
+ 
++#if !RS_STANDALONE
++    _serverInterUnmapReplaced(pServer, pClient, pMapperRef, pMappableRef, pContextRef, pParams);
++#endif
++
+     status = clientInterMap(pClient, pMapperRef, pMappableRef, pParams);
+     if (status != NV_OK)
+         goto done;

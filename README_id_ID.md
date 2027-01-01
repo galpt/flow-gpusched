@@ -115,9 +115,9 @@ Perintah ini berjalan tanpa akses root, dan tidak mengubah apa pun. Keluaran di 
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r1, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -223,6 +223,17 @@ Driver `xe` dan `nouveau` memakai penjadwal tersendiri untuk setiap program, seh
 
 `patches/nvidia` berisi satu patch untuk setiap versi driver yang didukung. Di dalam patch ini, flow berada di berkas-berkasnya sendiri, `flow_calc.h` untuk rumus, `flow_policy.c` untuk keputusan, dan `kernel_graphics_flow.c` untuk hubungannya dengan driver.
 
+`patches/nvidia/fixes` berisi perbaikan untuk kesalahan di driver itu sendiri yang belum dirilis oleh NVIDIA. Kesalahan ini terutama muncul di dalam game dan ketika memori kartu grafis hampir penuh, dan pengguna banyak kartu grafis [melaporkannya kepada NVIDIA](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540). Untuk 620.85.02, ada empat perbaikan:
+
+| Perbaikan | Kesalahan | Pembuat |
+| --- | --- | --- |
+| `1-failed-mappings.patch` | Seluruh desktop macet, atau kernel crash, setelah pemetaan memori gagal | [Bruno Magalhães](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542) |
+| `2-partial-unmaps.patch` | `Failed to insert new mapping node` di log kernel, setelah program melepas pemetaan sebagian memorinya | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1705) |
+| `3-shifted-unmaps.patch` | `can't update VA space for mapping`, setelah permintaan untuk melepas pemetaan memori dengan alamat yang sedikit terlalu tinggi | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1706) |
+| `4-replaced-mappings.patch` | `can't update VA space for mapping`, ketika memori yang sama dipetakan lagi dengan flag yang berbeda | flow-gpusched, dari [rekaman Fardouk-14](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542#issuecomment-8255828975) |
+
+Skrip tidak menambahkan perbaikan yang sudah ada di kode sumber dari distribusi, seperti perbaikan pertama di CachyOS.
+
 `patches/linux` berisi satu patch untuk setiap seri Linux yang didukung, dan `sources` berisi berkas-berkas penjadwal yang di-patch, seperti yang diterbitkan bersama Linux 7.3.11 dan 7.4. Flow berada di `sched_flow_calc.h` untuk rumus, `sched_flow.c` untuk keputusan, dan `sched_suspend.c` untuk pekerjaan sebelum suspend. Struktur data yang dipakai bersama oleh driver dan penjadwal tetap sama, sehingga hanya penjadwalnya yang perlu dibangun, bukan seluruh kernel. Pembangunan berhenti jika struktur di sebuah kernel berbeda.
 
 Skrip tidak mengubah kode sumber di dalam paket driver NVIDIA. Apa yang ditambahkannya bergantung pada cara distribusi membangun driver:
@@ -248,6 +259,8 @@ Penjadwal GPU milik Linux juga diuji di mesin virtual dengan kartu grafis tiruan
 
 Skrip diuji di dalam container dengan Arch Linux, CachyOS, Fedora 44, Ubuntu 24.04, dan Ubuntu 26.04. Di sana, kedua bagian dibangun dan dipasang dengan flow lalu dicopot lagi sejauh distribusi itu didukung, dan semua berkas sama seperti semula sesudahnya. Pembangunan yang gagal, pemasangan yang terputus, pembaruan driver, dan kernel baru juga dicoba, meskipun tidak di setiap distribusi. Di Arch Linux dan CachyOS, driver NVIDIA siap pakai diganti dan dikembalikan, dan di CachyOS juga setelah kegagalan dan interupsi. Hasil pembangunan di sana tidak dijalankan pada kartu grafis.
 
+Perbaikan untuk driver yang macet diperiksa dengan pengujian dari pembuatnya, yang menjalankan kode driver tanpa kartu grafis. Pengujian itu tidak pernah selesai dengan kode sumber asli 620.85.02, dan lulus dengan perbaikan ini. Perbaikan lainnya diperiksa di GeForce RTX 3050 Laptop GPU dengan program yang mengirim permintaan pemicu kesalahan itu ke driver. Driver menjalankannya, dan tetap menolak permintaan yang memang harus gagal. Sesudah itu sebuah game berjalan selama 15 menit, lebih dari empat menit di antaranya dengan memori kartu hampir penuh, dan log kernel tidak berisi satu pun kesalahan tersebut.
+
 Dengan flow 5.3.19-r2 di penjadwal GPU milik Linux, laptop tidur dan bangun secara normal empat kali dari empat percobaan ketika program-program dengan 4, 12, dan 100 ms per gambar membuat chip AMD sibuk sepenuhnya. Program-program itu tetap berjalan sesudahnya, dan waktu tunggunya tetap sama. Dengan rilis sebelumnya, 5.3.19-r1, laptop tidak bangun kembali dari pengujian yang sama, baik dengan flow maupun dengan kebijakan bawaan dari penjadwal yang sudah di-patch, `gpu_sched.sched_policy=1`. Penjadwal tanpa patch belum diuji dengan cara ini. Di mesin virtual, tanpa perubahan ini ada pekerjaan yang sampai ke kartu tiruan ketika kartu itu sudah dimatikan, dan dengan perubahan ini tidak ada.
 
 Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan CUDA, dan driver selain `amdgpu` belum diuji.
@@ -255,6 +268,7 @@ Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan
 ## Keterbatasan
 
 - Patch ini baru dipakai dengan dua kartu grafis.
+- Perbaikan di `patches/nvidia/fixes` mencakup penyebab yang sudah diketahui dari kesalahan di atas. Penyebab lain mungkin ada. Issue yang disertai log kernel membantu menemukannya.
 - Suspend pada komputer yang kartu grafis AMD-nya sedang sibuk baru diuji di satu laptop. Tanpa flow, atau dengan 5.3.19-r1, lebih aman menutup game dan program lain yang banyak menggambar sebelum suspend.
 - Flow tidak bisa memendekkan satu langkah gambar yang tidak diinterupsi oleh kartu grafis. Pada penjadwal GPU milik Linux, langkah itu adalah satu pekerjaan utuh. Karena itu, di samping program yang berat, gambar dari program ringan tetap bisa terlambat.
 - Pada kartu NVIDIA, program yang memiliki lebih dari satu detik pekerjaan yang menunggu ketika komputer di-suspend bisa dimatikan sesudahnya.

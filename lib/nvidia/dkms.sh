@@ -46,8 +46,18 @@ dkms_kernels() {
     } | sort -u)
 }
 
+# Some distributions add the same fixes to the source, and an update of the package
+# can bring them, so each build looks whether they are still needed.
+dkms_fix_steps() {
+    local fix="patch -p1 --forward --fuzz=0" file
+    for file in "$@"; do
+        file=$STORE/fixes/$(basename "$file")
+        printf '{ ! %s --dry-run < %s >/dev/null || %s < %s; } && ' "$fix" "$file" "$fix" "$file"
+    done
+}
+
 dkms_prepare() {
-    local work=$1 steps
+    local work=$1 steps fixes=()
     if [[ -e $(dkms_config) ]] && ! dkms_is_set_up; then
         warn "$(dkms_config) exists already and is not from flow-gpusched."
         return 1
@@ -56,7 +66,10 @@ dkms_prepare() {
     if dkms_has_full_source; then
         need_tools patch || return 1
         cp "$(patch_file)" "$work/driver.patch"
-        steps="patch -p1 < $STORE/driver.patch"
+        mapfile -t fixes < <(fixes_files)
+        mkdir "$work/fixes" || return 1
+        [[ ${#fixes[@]} -eq 0 ]] || cp -t "$work/fixes" "${fixes[@]}" || return 1
+        steps="$(dkms_fix_steps "${fixes[@]}")patch -p1 < $STORE/driver.patch"
     else
         build_core "$work" || return 1
         mv "$work/interface.patch" "$work/driver.patch"
@@ -76,6 +89,10 @@ dkms_set_up() {
     mkdir -p "$STORE" /etc/dkms || return 1
     for file in driver.patch nv-kernel.o_binary; do
         [[ ! -e $work/$file ]] || install -m 0644 "$work/$file" "$STORE/$file" || return 1
+    done
+    rm -rf "${STORE:?}/fixes"
+    for file in "$work"/fixes/*.patch; do
+        [[ ! -e $file ]] || install -D -m 0644 -t "$STORE/fixes" "$file" || return 1
     done
     install -m 0644 "$work/dkms.conf" "$(dkms_config)"
 }

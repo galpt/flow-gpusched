@@ -115,9 +115,9 @@ sudo ./flow-gpusched.sh install
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r1, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r1
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -223,6 +223,17 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 
 `patches/nvidia` 中为每个受支持的驱动版本提供一个补丁。在这些补丁中，flow 位于自己的文件中：`flow_calc.h` 包含公式，`flow_policy.c` 负责决策，`kernel_graphics_flow.c` 负责与驱动的连接。
 
+`patches/nvidia/fixes` 中是针对驱动自身错误的修复，NVIDIA 尚未发布这些修复。这些错误多发生在游戏中以及显存快要用满时，使用多种显卡的用户已[向 NVIDIA 报告](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540)。对于 620.85.02，共有四个修复：
+
+| 修复 | 错误 | 作者 |
+| --- | --- | --- |
+| `1-failed-mappings.patch` | 内存映射失败后，整个桌面卡死或内核崩溃 | [Bruno Magalhães](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542) |
+| `2-partial-unmaps.patch` | 程序取消部分内存的映射后，内核日志中出现 `Failed to insert new mapping node` | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1705) |
+| `3-shifted-unmaps.patch` | 取消映射的请求所带地址略微偏高，之后出现 `can't update VA space for mapping` | [yzhelezko](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1706) |
+| `4-replaced-mappings.patch` | 以不同的标志再次映射同一块内存时，出现 `can't update VA space for mapping` | flow-gpusched，依据 [Fardouk-14 的跟踪记录](https://github.com/NVIDIA/open-gpu-kernel-modules/pull/1542#issuecomment-8255828975) |
+
+如果发行版的源代码已经包含某个修复（例如 CachyOS 已包含第一个），脚本就不会再添加它。
+
 `patches/linux` 中为每个受支持的 Linux 系列提供一个补丁，`sources` 中是补丁所针对的调度器文件，与随 Linux 7.3.11 和 7.4 发布的文件相同。其中 `sched_flow_calc.h` 包含公式，`sched_flow.c` 负责决策，`sched_suspend.c` 负责挂起之前的工作。驱动与调度器共用的数据结构保持不变，因此只需编译调度器，而不必编译整个内核。如果某个内核的这些结构不同，编译会停止。
 
 脚本不会更改 NVIDIA 驱动软件包中的源代码。它添加的内容取决于发行版如何编译驱动：
@@ -248,6 +259,8 @@ Linux 的 GPU 调度器还在带有模拟显卡的虚拟机中测试过。内核
 
 脚本在 Arch Linux、CachyOS、Fedora 44、Ubuntu 24.04 和 Ubuntu 26.04 的容器中测试过。在这些容器中，在发行版受支持的范围内，两个部分都编译并安装了 flow，随后又卸载，之后所有文件都与原来相同。还尝试了编译失败、安装中断、驱动更新和新内核的情况，但并非在每个发行版上都试过。在 Arch Linux 和 CachyOS 上，还测试了替换并恢复预编译的 NVIDIA 驱动，在 CachyOS 上还包括出现失败和中断之后的情况。在容器中编译的内容没有在显卡上运行过。
 
+针对卡死的修复用其作者的测试检查过，该测试无需显卡即可运行驱动的代码。使用 620.85.02 的原始源代码时，测试永远不会结束；加入修复后，测试通过。其他修复在 GeForce RTX 3050 Laptop GPU 上检查过，所用程序会向驱动发送引发这些错误的请求。驱动执行了这些请求，并且仍然拒绝了本应失败的请求。随后一款游戏运行了 15 分钟，其中超过四分钟显存几乎用满，内核日志中没有出现任何上述错误。
+
 Linux 的 GPU 调度器带有 flow 5.3.19-r2 时，在每幅画面分别为 4、12 和 100 毫秒的程序使 AMD 芯片满负荷运行的情况下，笔记本电脑四次测试均正常挂起并唤醒。这些程序随后继续运行，等待时间保持不变。使用上一个版本 5.3.19-r1 时，笔记本电脑在同样的测试中未能唤醒，无论是使用 flow，还是使用打过补丁的调度器的默认策略 `gpu_sched.sched_policy=1`。尚未以这种方式测试未打补丁的调度器。在虚拟机中，没有这项更改时，有作业在模拟显卡关闭后到达显卡，有这项更改时则没有。
 
 休眠到磁盘、装有多块 NVIDIA 显卡的计算机、使用 CUDA 进行计算的程序，以及 `amdgpu` 以外的驱动尚未测试。
@@ -255,6 +268,7 @@ Linux 的 GPU 调度器带有 flow 5.3.19-r2 时，在每幅画面分别为 4、
 ## 局限
 
 - 这些补丁只在两块显卡上使用过。
+- `patches/nvidia/fixes` 中的修复涵盖了上述错误的已知原因。仍可能存在其他原因。附上内核日志的 issue 有助于找到它们。
 - 在 AMD 显卡繁忙时挂起计算机，仅在一台笔记本电脑上测试过。在没有 flow 或使用 5.3.19-r1 的情况下，挂起之前关闭游戏和其他绘制量大的程序更为安全。
 - 对于显卡不会中断的绘制步骤，flow 无法将其缩短。对于 Linux 的 GPU 调度器，这样的步骤是一整个作业。因此，在有繁重的程序同时运行时，轻量程序的画面仍可能迟到。
 - 在 NVIDIA 显卡上，如果计算机挂起时某个程序还有超过一秒的工作在等待，该程序之后可能会被终止。

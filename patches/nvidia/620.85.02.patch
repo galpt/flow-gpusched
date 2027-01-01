@@ -7,7 +7,7 @@ index f29a34b..f7c4d5f 100644
  */
  #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
 +/* The version of scx_flow that flow follows, and the release of flow-gpusched */
-+#define NV_FLOW_VERSION "5.3.19-r1"
++#define NV_FLOW_VERSION "5.3.19-r2"
 +
  #define NV_GET_NV_STATE(pGpu) \
      (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)
@@ -88,7 +88,7 @@ index 75a5d3f..4a0beda 100644
  */
  #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
 +/* The version of scx_flow that flow follows, and the release of flow-gpusched */
-+#define NV_FLOW_VERSION "5.3.19-r1"
++#define NV_FLOW_VERSION "5.3.19-r2"
 +
  #define NV_GET_NV_STATE(pGpu) \
      (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)

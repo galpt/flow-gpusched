@@ -17,7 +17,8 @@ write_interface_patch() {
 
 # Leaves the core in nv-kernel.o_binary and the interface patch in interface.patch.
 build_core() {
-    local work=$1 archive=$DRIVER_VERSION.tar.gz
+    local work=$1 archive=$DRIVER_VERSION.tar.gz fixes=()
+    mapfile -t fixes < <(fixes_files)
     need_tools curl tar make gcc g++ patch || return 1
 
     say "Downloading the source of the driver from NVIDIA."
@@ -28,7 +29,7 @@ build_core() {
 
     mkdir "$work/source" &&
         tar -xf "$work/$archive" -C "$work/source" --strip-components=1 &&
-        patch -d "$work/source" -p1 --quiet <"$(patch_file)" ||
+        cat "${fixes[@]}" "$(patch_file)" | patch -d "$work/source" -p1 --quiet ||
         { warn "The source could not be prepared."; return 1; }
 
     say "Building the core of the driver with flow. This can take a few minutes."
