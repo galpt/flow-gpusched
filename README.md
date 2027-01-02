@@ -19,6 +19,9 @@ On NVIDIA graphics cards, flow also manages the video memory. When a game needs 
 > [!NOTE]
 > The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
+> [!NOTE]
+> This is the branch `smarter-vram-management`, which is a **test version**. It has everything that the [main branch](https://github.com/galpt/flow-gpusched) has, and also manages the video memory of NVIDIA graphics cards. Results from games are welcome as a [test result](https://github.com/galpt/flow-gpusched/issues/new?template=test-result.yml).
+
 > [!IMPORTANT]
 > Avoid updating the NVIDIA driver once flow is installed in it. An update replaces the patched driver with the original one. See [Driver updates](#driver-updates).
 
@@ -113,7 +116,7 @@ Systems with a read-only image, such as Fedora Silverblue and Bazzite, are not s
 ## Installation
 
 ```sh
-git clone https://github.com/galpt/flow-gpusched.git
+git clone -b smarter-vram-management https://github.com/galpt/flow-gpusched.git
 cd flow-gpusched
 sudo ./flow-gpusched.sh install
 ```

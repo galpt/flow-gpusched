@@ -19,6 +19,9 @@ Di kartu grafis NVIDIA, flow juga mengelola memori video. Ketika sebuah game mem
 > [!NOTE]
 > Patch ini diuji pada **dua kartu grafis** di satu laptop, yaitu GeForce RTX 3050 Laptop GPU dan AMD Radeon 680M. Hal-hal yang diuji dijelaskan di [Verifikasi](#verifikasi).
 
+> [!NOTE]
+> Ini adalah branch `smarter-vram-management`, yang merupakan **versi uji**. Branch ini berisi semua yang ada di [branch utama](https://github.com/galpt/flow-gpusched/blob/main/README_id_ID.md), dan juga mengelola memori video kartu grafis NVIDIA. Hasil dari game dipersilakan dikirim sebagai [hasil pengujian](https://github.com/galpt/flow-gpusched/issues/new?template=test-result.yml).
+
 > [!IMPORTANT]
 > Hindari memperbarui driver NVIDIA setelah flow dipasang di dalamnya. Pembaruan mengganti driver yang sudah di-patch dengan driver aslinya. Lihat [Pembaruan driver](#pembaruan-driver).
 
@@ -113,7 +116,7 @@ Sistem dengan image yang hanya bisa dibaca, seperti Fedora Silverblue dan Bazzit
 ## Pemasangan
 
 ```sh
-git clone https://github.com/galpt/flow-gpusched.git
+git clone -b smarter-vram-management https://github.com/galpt/flow-gpusched.git
 cd flow-gpusched
 sudo ./flow-gpusched.sh install
 ```

@@ -19,6 +19,9 @@
 > [!NOTE]
 > 这些补丁在一台笔记本电脑的**两块显卡**上测试过，即 GeForce RTX 3050 Laptop GPU 和 AMD Radeon 680M。测试内容见[验证](#验证)。
 
+> [!NOTE]
+> 这是 `smarter-vram-management` 分支，属于**测试版本**。它包含[主分支](https://github.com/galpt/flow-gpusched/blob/main/README_zh_CN.md)的全部内容，并且还管理 NVIDIA 显卡的显存。欢迎以[测试结果](https://github.com/galpt/flow-gpusched/issues/new?template=test-result.yml)的形式提交在游戏中的结果。
+
 > [!IMPORTANT]
 > 在 NVIDIA 驱动中安装 flow 之后，请避免更新该驱动。更新会用原版驱动替换打过补丁的驱动。见[驱动更新](#驱动更新)。
 
@@ -113,7 +116,7 @@ Arch Linux、CachyOS 和 Fedora 44 提供这样的内核。Ubuntu 24.04、Ubuntu
 ## 安装
 
 ```sh
-git clone https://github.com/galpt/flow-gpusched.git
+git clone -b smarter-vram-management https://github.com/galpt/flow-gpusched.git
 cd flow-gpusched
 sudo ./flow-gpusched.sh install
 ```
