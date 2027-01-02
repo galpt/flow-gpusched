@@ -19,7 +19,7 @@ write_interface_patch() {
 build_core() {
     local work=$1 archive=$DRIVER_VERSION.tar.gz fixes=()
     mapfile -t fixes < <(fixes_files)
-    need_tools curl tar make gcc g++ patch || return 1
+    need_tools curl tar make gcc g++ patch xz || return 1
 
     say "Downloading the source of the driver from NVIDIA."
     curl -fsSL --retry 3 -o "$work/$archive" "$SOURCE_URL/$archive" ||

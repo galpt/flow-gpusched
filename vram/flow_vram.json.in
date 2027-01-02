@@ -1,0 +1,18 @@
+{
+    "file_format_version": "1.2.1",
+    "layer": {
+        "name": "VK_LAYER_FLOW_vram",
+        "type": "GLOBAL",
+        "library_path": "@LIBRARY@",
+        "library_arch": "64",
+        "api_version": "1.4.0",
+        "implementation_version": "1",
+        "description": "flow-gpusched @VERSION@: keeps what games use in the video memory of NVIDIA graphics cards",
+        "functions": {
+            "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+        },
+        "disable_environment": {
+            "DISABLE_FLOW_VRAM": "1"
+        }
+    }
+}

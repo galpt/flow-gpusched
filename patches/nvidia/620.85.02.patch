@@ -1,31 +1,583 @@
+diff --git a/kernel-open/common/inc/nv-flow-pages.h b/kernel-open/common/inc/nv-flow-pages.h
+new file mode 100644
+index 0000000..e52f7d5
+--- /dev/null
++++ b/kernel-open/common/inc/nv-flow-pages.h
+@@ -0,0 +1,26 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026-2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef _NV_FLOW_PAGES_H_
++#define _NV_FLOW_PAGES_H_
++
++#include "nv-linux.h"
++
++void nv_flow_pages_init(void);
++void nv_flow_pages_exit(void);
++
++/* Can the pages of this memory go to the stock? */
++NvBool nv_flow_pages_fits(const nv_alloc_t *at);
++
++/* Takes all its pages from the stock, cleared and uncached, or none. */
++NvBool nv_flow_pages_take(nv_alloc_t *at);
++
++/*
++ * Gives all its pages, which are uncached, and their list to the stock. If this
++ * fails, the caller still has them.
++ */
++NvBool nv_flow_pages_give(nv_alloc_t *at);
++
++#endif /* _NV_FLOW_PAGES_H_ */
+diff --git a/kernel-open/common/inc/nv-linux.h b/kernel-open/common/inc/nv-linux.h
+index 27669f8..fc0ce44 100644
+--- a/kernel-open/common/inc/nv-linux.h
++++ b/kernel-open/common/inc/nv-linux.h
+@@ -940,6 +940,7 @@ typedef struct nv_alloc_s {
+         NvBool coherent    : 1;
+         NvBool carveout    : 1;
+         NvBool pool        : 1;
++        NvBool flow_pages  : 1;
+     } flags;
+     unsigned int   cache_type;
+     unsigned int   num_pages;
 diff --git a/kernel-open/common/inc/nv.h b/kernel-open/common/inc/nv.h
-index f29a34b..f7c4d5f 100644
+index f29a34b..573fd31 100644
 --- a/kernel-open/common/inc/nv.h
 +++ b/kernel-open/common/inc/nv.h
-@@ -865,6 +865,9 @@ typedef enum {
+@@ -865,6 +865,20 @@ typedef enum {
  ** where we hide our nv_state_t * ...
  */
  #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
 +/* The version of scx_flow that flow follows, and the release of flow-gpusched */
-+#define NV_FLOW_VERSION "5.3.19-r2"
++#define NV_FLOW_VERSION "5.3.19-r3"
++
++/* A piece of the GPU memory of a program, as flow lists it */
++typedef struct
++{
++    NvU64  address;     /* in the address space of the program */
++    NvU64  size;
++    NvU64  age_ms;      /* time since the GPU last used it */
++    NvU64  used_bytes;  /* how much of it was used within the last second */
++    NvBool is_video;    /* in video memory, not in system memory */
++    NvBool has_age;
++} nv_flow_piece_t;
 +
  #define NV_GET_NV_STATE(pGpu) \
      (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)
  
-@@ -1211,6 +1214,8 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
+@@ -1211,6 +1225,11 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
  NV_STATUS  NV_API_CALL  rm_power_management      (nvidia_stack_t *, nv_state_t *, nv_pm_action_t);
  NV_STATUS  NV_API_CALL  rm_stop_user_channels    (nvidia_stack_t *, nv_state_t *);
  NV_STATUS  NV_API_CALL  rm_restart_user_channels (nvidia_stack_t *, nv_state_t *);
 +const char* NV_API_CALL rm_get_flow_version      (void);
 +NvBool     NV_API_CALL  rm_is_flow_enabled       (nvidia_stack_t *);
++void       NV_API_CALL  rm_open_flow_pieces      (nvidia_stack_t *, nv_state_t *);
++void       NV_API_CALL  rm_close_flow_pieces     (nvidia_stack_t *, nv_state_t *);
++NV_STATUS  NV_API_CALL  rm_list_flow_pieces      (nvidia_stack_t *, nv_state_t *, nv_flow_piece_t **, NvU32 *, NvU64 *);
  NV_STATUS  NV_API_CALL  rm_save_low_res_mode     (nvidia_stack_t *, nv_state_t *);
  char*      NV_API_CALL  rm_get_gpu_uuid          (nvidia_stack_t *, nv_state_t *);
  const NvU8* NV_API_CALL rm_get_gpu_uuid_raw      (nvidia_stack_t *, nv_state_t *);
+diff --git a/kernel-open/nvidia/nv-flow-pages.c b/kernel-open/nvidia/nv-flow-pages.c
+new file mode 100644
+index 0000000..8ed00fe
+--- /dev/null
++++ b/kernel-open/nvidia/nv-flow-pages.c
+@@ -0,0 +1,488 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2026-2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * A stock of uncached pages for memory that the GPU uses in system memory.
++ *
++ * When video memory runs short, the driver moves pieces of it to system memory and
++ * back, and programs cannot draw meanwhile. Getting 64 MB of pages, clearing them,
++ * making them uncached, and undoing all that takes longer than the copy itself. Here
++ * a worker does it before and after, as the kernel's own pool for graphics memory
++ * (drivers/gpu/drm/ttm/ttm_pool.c) does.
++ *
++ * The stock only holds pages while they are asked for, and gives them back when the
++ * system runs short of memory.
++ */
++
++#include "nv-linux.h"
++#include "nv-flow-pages.h"
++
++#if defined(NV_SET_PAGES_ARRAY_UC_PRESENT) && !defined(NV_SET_MEMORY_ARRAY_UC_PRESENT)
++
++#define STOCK_BATCH_PAGES   512U
++#define STOCK_MAX_ORDER     9
++#define STOCK_MIN_REQUEST   ((64UL << 10) >> PAGE_SHIFT)
++#define STOCK_MAX_PAGES     ((256UL << 20) >> PAGE_SHIFT)
++#define STOCK_RAM_SHARE     64
++#define STOCK_IDLE_TIME     (30 * HZ)
++
++/* Pages that were given to the stock, as their last user listed them */
++typedef struct
++{
++    struct list_head node;
++    nvidia_pte_t *page_table;
++    unsigned int num_pages;
++    unsigned int order;
++} stock_gift_t;
++
++static struct
++{
++    spinlock_t lock;                /* protects the lists and the numbers below */
++    struct list_head ready;         /* uncached and cleared */
++    struct list_head used;          /* uncached, with what the last user left */
++    struct list_head gifts;
++    unsigned long num_ready;
++    unsigned long num_used;         /* without the gifts */
++    unsigned long wanted;           /* how many pages should be ready */
++    unsigned long last_request;     /* in jiffies */
++    unsigned long max_pages;
++
++    struct workqueue_struct *queue;
++    struct delayed_work work;
++    struct page *batch[STOCK_BATCH_PAGES];  /* only the worker uses it */
++
++    struct shrinker *shrinker;
++#if !defined(NV_SHRINKER_ALLOC_PRESENT)
++    struct shrinker shrinker_memory;
++#endif
++} stock;
++
++static NvBool stock_is_open(void)
++{
++    return stock.queue != NULL;
++}
++
++/* Takes up to max pages from one of the lists. */
++static unsigned int stock_remove
++(
++    struct list_head *list,
++    unsigned long *count,
++    struct page **pages,
++    unsigned int max
++)
++{
++    unsigned int n = 0;
++
++    spin_lock(&stock.lock);
++    while (n < max && !list_empty(list))
++    {
++        struct page *page = list_first_entry(list, struct page, lru);
++
++        list_del(&page->lru);
++        pages[n++] = page;
++    }
++    *count -= n;
++    spin_unlock(&stock.lock);
++
++    return n;
++}
++
++static void stock_add_ready(struct page **pages, unsigned int n)
++{
++    unsigned int i;
++
++    spin_lock(&stock.lock);
++    for (i = 0; i < n; i++)
++        list_add_tail(&pages[i]->lru, &stock.ready);
++    stock.num_ready += n;
++    spin_unlock(&stock.lock);
++}
++
++/* Gives uncached pages back to the kernel. */
++static void stock_release(struct page **pages, unsigned int n)
++{
++    unsigned int i;
++
++    set_pages_array_wb(pages, n);
++    for (i = 0; i < n; i++)
++        __free_page(pages[i]);
++}
++
++/* Clears used pages, which is far faster while they are cached. */
++static void stock_clean(struct page **pages, unsigned int n)
++{
++    unsigned int i;
++    unsigned int kept = 0;
++
++    set_pages_array_wb(pages, n);
++    for (i = 0; i < n; i++)
++    {
++        /* Something else may still hold a page. Then it is not ours to use again. */
++        if (page_count(pages[i]) != 1)
++        {
++            __free_page(pages[i]);
++            continue;
++        }
++        clear_page(page_address(pages[i]));
++        pages[kept++] = pages[i];
++    }
++
++    if (kept == 0)
++        return;
++
++    if (set_pages_array_uc(pages, kept) != 0)
++    {
++        stock_release(pages, kept);
++        return;
++    }
++    stock_add_ready(pages, kept);
++}
++
++static NvBool stock_fill(struct page **pages, unsigned int max)
++{
++    unsigned int n;
++
++    for (n = 0; n < max; n++)
++    {
++        /* This is only a convenience, so it must not press for memory. */
++        pages[n] = alloc_page(GFP_KERNEL | __GFP_ZERO | __GFP_NORETRY | __GFP_NOWARN);
++        if (pages[n] == NULL)
++            break;
++    }
++
++    if (n == 0)
++        return NV_FALSE;
++
++    if (set_pages_array_uc(pages, n) != 0)
++    {
++        stock_release(pages, n);
++        return NV_FALSE;
++    }
++    stock_add_ready(pages, n);
++
++    return n == max;
++}
++
++static void stock_add_used(const nvidia_pte_t *page_table, unsigned int n)
++{
++    LIST_HEAD(pages);
++    unsigned int i;
++
++    for (i = 0; i < n; i++)
++        list_add_tail(&NV_GET_PAGE_STRUCT(page_table[i].phys_addr)->lru, &pages);
++
++    spin_lock(&stock.lock);
++    list_splice_tail(&pages, &stock.used);
++    stock.num_used += n;
++    spin_unlock(&stock.lock);
++}
++
++/* Gives larger blocks back to the kernel. The stock has no use for them. */
++static void stock_release_blocks(const nvidia_pte_t *page_table, unsigned int num_pages, unsigned int order)
++{
++    const unsigned int pages_in_block = 1U << order;
++    unsigned int first = 0;
++
++    while (first < num_pages)
++    {
++        unsigned int n = 0;
++        unsigned int i;
++
++        /* Each change of the type interrupts all processors, so do many at once. */
++        while (first < num_pages && n + pages_in_block <= STOCK_BATCH_PAGES)
++        {
++            struct page *page = NV_GET_PAGE_STRUCT(page_table[first].phys_addr);
++
++            for (i = 0; i < pages_in_block; i++)
++                stock.batch[n++] = page + i;
++            first += pages_in_block;
++        }
++
++        set_pages_array_wb(stock.batch, n);
++        for (i = 0; i < n; i += pages_in_block)
++            __free_pages(stock.batch[i], order);
++        cond_resched();
++    }
++}
++
++static void stock_unpack_gifts(void)
++{
++    for (;;)
++    {
++        stock_gift_t *gift;
++
++        spin_lock(&stock.lock);
++        gift = list_first_entry_or_null(&stock.gifts, stock_gift_t, node);
++        if (gift != NULL)
++            list_del(&gift->node);
++        spin_unlock(&stock.lock);
++
++        if (gift == NULL)
++            return;
++
++        if (gift->order == 0)
++            stock_add_used(gift->page_table, gift->num_pages);
++        else
++            stock_release_blocks(gift->page_table, gift->num_pages, gift->order);
++        kvfree(gift->page_table);
++        kfree(gift);
++        cond_resched();
++    }
++}
++
++static void stock_work(struct work_struct *work)
++{
++    unsigned long idle_at;
++    unsigned int n;
++
++    for (;;)
++    {
++        unsigned long num_ready;
++        unsigned long wanted;
++        NvBool is_idle;
++
++        stock_unpack_gifts();
++
++        spin_lock(&stock.lock);
++        idle_at = stock.last_request + STOCK_IDLE_TIME;
++        is_idle = time_after_eq(jiffies, idle_at);
++        if (is_idle)
++            stock.wanted = 0;
++        wanted = stock.wanted;
++        num_ready = stock.num_ready;
++        spin_unlock(&stock.lock);
++
++        n = stock_remove(&stock.used, &stock.num_used, stock.batch, STOCK_BATCH_PAGES);
++        if (n > 0)
++        {
++            if (!is_idle && num_ready + n <= stock.max_pages)
++                stock_clean(stock.batch, n);
++            else
++                stock_release(stock.batch, n);
++        }
++        else if (num_ready < wanted)
++        {
++            if (!stock_fill(stock.batch, min_t(unsigned long, wanted - num_ready, STOCK_BATCH_PAGES)))
++                break;
++        }
++        else if (is_idle && num_ready > 0)
++        {
++            n = stock_remove(&stock.ready, &stock.num_ready, stock.batch, STOCK_BATCH_PAGES);
++            if (n > 0)
++                stock_release(stock.batch, n);
++        }
++        else
++        {
++            break;
++        }
++        cond_resched();
++    }
++
++    /* Come back to give the pages up, unless more are asked for. */
++    if (READ_ONCE(stock.num_ready) > 0)
++        queue_delayed_work(stock.queue, &stock.work,
++                           time_after(idle_at, jiffies) ? idle_at - jiffies : 1);
++}
++
++static unsigned long stock_shrinker_count(struct shrinker *shrinker, struct shrink_control *sc)
++{
++    return READ_ONCE(stock.num_ready) + READ_ONCE(stock.num_used);
++}
++
++static unsigned long stock_shrinker_scan(struct shrinker *shrinker, struct shrink_control *sc)
++{
++    struct page *pages[32];
++    unsigned long freed = 0;
++
++    while (freed < sc->nr_to_scan)
++    {
++        unsigned int n = stock_remove(&stock.used, &stock.num_used, pages, ARRAY_SIZE(pages));
++
++        if (n == 0)
++            n = stock_remove(&stock.ready, &stock.num_ready, pages, ARRAY_SIZE(pages));
++        if (n == 0)
++            break;
++        stock_release(pages, n);
++        freed += n;
++    }
++
++    /* Do not fill it again at once. */
++    WRITE_ONCE(stock.wanted, 0);
++
++    return freed > 0 ? freed : SHRINK_STOP;
++}
++
++static int stock_add_shrinker(void)
++{
++#if defined(NV_SHRINKER_ALLOC_PRESENT)
++    stock.shrinker = shrinker_alloc(0, "nv-flow-pages");
++    if (stock.shrinker == NULL)
++        return -ENOMEM;
++#else
++    stock.shrinker = &stock.shrinker_memory;
++#endif
++
++    stock.shrinker->count_objects = stock_shrinker_count;
++    stock.shrinker->scan_objects = stock_shrinker_scan;
++    stock.shrinker->seeks = 1;
++
++#if defined(NV_SHRINKER_ALLOC_PRESENT)
++    shrinker_register(stock.shrinker);
++    return 0;
++#elif defined(NV_REGISTER_SHRINKER_HAS_FMT_ARG)
++    return register_shrinker(stock.shrinker, "nv-flow-pages");
++#else
++    return register_shrinker(stock.shrinker);
++#endif
++}
++
++static void stock_remove_shrinker(void)
++{
++#if defined(NV_SHRINKER_ALLOC_PRESENT)
++    shrinker_free(stock.shrinker);
++#else
++    unregister_shrinker(stock.shrinker);
++#endif
++}
++
++void nv_flow_pages_init(void)
++{
++    spin_lock_init(&stock.lock);
++    INIT_LIST_HEAD(&stock.ready);
++    INIT_LIST_HEAD(&stock.used);
++    INIT_LIST_HEAD(&stock.gifts);
++    INIT_DELAYED_WORK(&stock.work, stock_work);
++    stock.max_pages = min_t(unsigned long, STOCK_MAX_PAGES, get_num_physpages() / STOCK_RAM_SHARE);
++
++    /* Pages of a distant node would be slower, and the driver avoids them too. */
++    if (num_online_nodes() > 1)
++        return;
++
++    stock.queue = alloc_workqueue("nv-flow-pages", WQ_UNBOUND, 1);
++    if (stock.queue == NULL)
++        return;
++
++    if (stock_add_shrinker() != 0)
++    {
++        destroy_workqueue(stock.queue);
++        stock.queue = NULL;
++    }
++}
++
++void nv_flow_pages_exit(void)
++{
++    unsigned int n;
++
++    if (!stock_is_open())
++        return;
++
++    stock_remove_shrinker();
++    cancel_delayed_work_sync(&stock.work);
++    destroy_workqueue(stock.queue);
++    stock.queue = NULL;
++
++    stock_unpack_gifts();
++    while ((n = stock_remove(&stock.used, &stock.num_used, stock.batch, STOCK_BATCH_PAGES)) > 0)
++        stock_release(stock.batch, n);
++    while ((n = stock_remove(&stock.ready, &stock.num_ready, stock.batch, STOCK_BATCH_PAGES)) > 0)
++        stock_release(stock.batch, n);
++}
++
++NvBool nv_flow_pages_fits(const nv_alloc_t *at)
++{
++    return stock_is_open() &&
++           at->order <= STOCK_MAX_ORDER &&
++           at->num_pages >= STOCK_MIN_REQUEST &&
++           at->num_pages <= stock.max_pages &&
++           at->cache_type != NV_MEMORY_CACHED &&
++           !at->flags.contig &&
++           !at->flags.unencrypted;
++}
++
++NvBool nv_flow_pages_take(nv_alloc_t *at)
++{
++    LIST_HEAD(taken);
++    struct page *page;
++    struct page *next;
++    unsigned int i;
++    NvBool has_enough;
++
++    if (at->order != 0)
++        return NV_FALSE;
++
++    spin_lock(&stock.lock);
++    stock.last_request = jiffies;
++    stock.wanted = max(stock.wanted, min_t(unsigned long, at->num_pages, stock.max_pages / 2));
++    has_enough = stock.num_ready >= at->num_pages;
++    if (has_enough)
++    {
++        for (i = 0; i < at->num_pages; i++)
++            list_move_tail(stock.ready.next, &taken);
++        stock.num_ready -= at->num_pages;
++    }
++    spin_unlock(&stock.lock);
++
++    mod_delayed_work(stock.queue, &stock.work, 0);
++
++    i = 0;
++    list_for_each_entry_safe(page, next, &taken, lru)
++    {
++        list_del(&page->lru);
++        at->page_table[i].virt_addr = (unsigned long)page_address(page);
++        at->page_table[i].phys_addr = page_to_phys(page);
++        i++;
++    }
++
++    return has_enough;
++}
++
++NvBool nv_flow_pages_give(nv_alloc_t *at)
++{
++    stock_gift_t *gift = kmalloc(sizeof(*gift), GFP_ATOMIC);
++
++    if (gift == NULL)
++        return NV_FALSE;
++
++    /* To touch each page takes a while, so that is left to the worker too. */
++    gift->page_table = at->page_table;
++    gift->num_pages = at->num_pages;
++    gift->order = at->order;
++    at->page_table = NULL;
++
++    spin_lock(&stock.lock);
++    list_add_tail(&gift->node, &stock.gifts);
++    spin_unlock(&stock.lock);
++
++    mod_delayed_work(stock.queue, &stock.work, 0);
++
++    return NV_TRUE;
++}
++
++#else
++
++void nv_flow_pages_init(void)
++{
++}
++
++void nv_flow_pages_exit(void)
++{
++}
++
++NvBool nv_flow_pages_fits(const nv_alloc_t *at)
++{
++    return NV_FALSE;
++}
++
++NvBool nv_flow_pages_take(nv_alloc_t *at)
++{
++    return NV_FALSE;
++}
++
++NvBool nv_flow_pages_give(nv_alloc_t *at)
++{
++    return NV_FALSE;
++}
++
++#endif
 diff --git a/kernel-open/nvidia/nv-procfs.c b/kernel-open/nvidia/nv-procfs.c
-index c73180b..0fdcbc6 100644
+index c73180b..5bee237 100644
 --- a/kernel-open/nvidia/nv-procfs.c
 +++ b/kernel-open/nvidia/nv-procfs.c
-@@ -243,6 +243,27 @@ nv_procfs_read_version(
+@@ -243,6 +243,139 @@ nv_procfs_read_version(
  
  NV_DEFINE_SINGLE_NVRM_PROCFS_FILE(version);
  
@@ -50,10 +602,122 @@ index c73180b..0fdcbc6 100644
 +
 +NV_DEFINE_SINGLE_NVRM_PROCFS_FILE(flow);
 +
++/*
++ * The free video memory in bytes, if the program that reads the file uses the GPU
++ * at all, and then one line for each piece of GPU memory of that program:
++ * address, size in bytes, "video" or "system", the time in milliseconds since the
++ * GPU last used it, or "-" if that is unknown, and the bytes used in the last second.
++ */
++static int
++nv_procfs_read_flow_memory(
++    struct seq_file *s,
++    void *v
++)
++{
++    nv_state_t *nv = s->private;
++    nvidia_stack_t *sp = NULL;
++    nv_flow_piece_t *pieces;
++    NvU64 free_bytes;
++    NvU32 count, i;
++    NV_STATUS status;
++
++    if (nv_kmem_cache_alloc_stack(&sp) != 0)
++        return -ENOMEM;
++
++    status = rm_list_flow_pieces(sp, nv, &pieces, &count, &free_bytes);
++    nv_kmem_cache_free_stack(sp);
++
++    if (status != NV_OK)
++        return -EIO;
++
++    if (count != 0)
++        seq_printf(s, "free %llu\n", free_bytes);
++
++    for (i = 0; i < count; i++)
++    {
++        seq_printf(s, "%llx %llu %s ", pieces[i].address, pieces[i].size,
++                   pieces[i].is_video ? "video" : "system");
++        if (pieces[i].has_age)
++            seq_printf(s, "%llu %llu\n", pieces[i].age_ms, pieces[i].used_bytes);
++        else
++            seq_puts(s, "- 0\n");
++    }
++
++    if (pieces != NULL)
++        os_free_mem(pieces);
++
++    return 0;
++}
++
++static int
++nv_procfs_show_flow_memory(
++    struct seq_file *s,
++    void *v
++)
++{
++    int retval = nv_down_read_interruptible(&nv_system_pm_lock);
++
++    if (retval != 0)
++        return retval;
++
++    retval = nv_procfs_read_flow_memory(s, v);
++    up_read(&nv_system_pm_lock);
++
++    return retval;
++}
++
++static int
++nv_procfs_open_flow_memory(
++    struct inode *inode,
++    struct file *file
++)
++{
++    nv_state_t *nv = NV_PDE_DATA(inode);
++    nvidia_stack_t *sp = NULL;
++    int retval;
++
++    retval = nv_kmem_cache_alloc_stack(&sp);
++    if (retval != 0)
++        return retval;
++
++    retval = single_open(file, nv_procfs_show_flow_memory, nv);
++    if (retval == 0)
++        rm_open_flow_pieces(sp, nv);
++
++    nv_kmem_cache_free_stack(sp);
++
++    return retval;
++}
++
++static int
++nv_procfs_release_flow_memory(
++    struct inode *inode,
++    struct file *file
++)
++{
++    nvidia_stack_t *sp = NULL;
++
++    if (nv_kmem_cache_alloc_stack(&sp) == 0)
++    {
++        rm_close_flow_pieces(sp, NV_PDE_DATA(inode));
++        nv_kmem_cache_free_stack(sp);
++    }
++
++    return single_release(inode, file);
++}
++
++static nv_proc_ops_t nv_procfs_flow_memory_fops = {
++    NV_PROC_OPS_SET_OWNER()
++    .NV_PROC_OPS_OPEN    = nv_procfs_open_flow_memory,
++    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_LSEEK   = seq_lseek,
++    .NV_PROC_OPS_RELEASE = nv_procfs_release_flow_memory,
++};
++
  static void
  nv_procfs_close_file(
      nv_procfs_private_t *nvpp
-@@ -1423,6 +1444,10 @@ int nv_procfs_init(void)
+@@ -1423,6 +1556,10 @@ int nv_procfs_init(void)
      if (!entry)
          goto failed;
  
@@ -64,11 +728,90 @@ index c73180b..0fdcbc6 100644
      proc_nvidia_gpus = NV_CREATE_PROC_DIR("gpus", proc_nvidia);
      if (!proc_nvidia_gpus)
          goto failed;
+@@ -1474,6 +1611,10 @@ int nv_procfs_add_gpu(nv_linux_state_t *nvl)
+     if (!entry)
+         goto failed;
+ 
++    entry = NV_CREATE_PROC_FILE("flow_memory", proc_nvidia_gpu, flow_memory, nv);
++    if (!entry)
++        goto failed;
++
+     if (IS_EXERCISE_ERROR_FORWARDING_ENABLED())
+     {
+         entry = NV_CREATE_PROC_FILE("exercise_error_forwarding", proc_nvidia_gpu,
+diff --git a/kernel-open/nvidia/nv-vm.c b/kernel-open/nvidia/nv-vm.c
+index 81796d0..e004409 100644
+--- a/kernel-open/nvidia/nv-vm.c
++++ b/kernel-open/nvidia/nv-vm.c
+@@ -25,6 +25,7 @@
+ #include "nv.h"
+ #include "nv-linux.h"
+ #include "nv-reg.h"
++#include "nv-flow-pages.h"
+ 
+ extern NvU32 NVreg_EnableSystemMemoryPools;
+ 
+@@ -939,6 +940,11 @@ nv_free_system_pages
+ 
+     nv_account_mm_free(at->accounting_mm_work);
+ 
++    if (at->flags.flow_pages && nv_flow_pages_give(at))
++    {
++        return;
++    }
++
+     if (at->cache_type != NV_MEMORY_CACHED)
+     {
+         nv_set_memory_type(at, NV_TRUE);
+@@ -992,6 +998,7 @@ nv_alloc_system_pages
+     unsigned int gfp_mask = nv_compute_gfp_mask(nv, at);
+     unsigned int i;
+     unsigned int num_pool_allocated_pages = 0;
++    NvBool to_flow_pages = NV_FALSE;
+     unsigned int os_pages_in_page = 1 << at->order;
+     unsigned int num_pages = NV_CEIL(at->num_pages, os_pages_in_page);
+     // OS allocator tries CPU node first by default, mirror that
+@@ -1008,6 +1015,17 @@ nv_alloc_system_pages
+     nv_printf(NV_DBG_MEMINFO,
+             "NVRM: VM: %s: %u order0 pages, %u order\n", __FUNCTION__, at->num_pages, at->order);
+ 
++    if (!(gfp_mask & NV_GFP_DMA32) && nv_flow_pages_fits(at))
++    {
++        if (nv_flow_pages_take(at))
++        {
++            at->flags.flow_pages = NV_TRUE;
++            at->accounting_mm_work = nv_account_mm_alloc(at->num_pages);
++            return NV_OK;
++        }
++        to_flow_pages = NV_TRUE;
++    }
++
+     if (page_pool != NULL && at->flags.pool)
+     {
+         num_pool_allocated_pages = nv_mem_pool_alloc_pages(page_pool, at);
+@@ -1058,6 +1076,9 @@ nv_alloc_system_pages
+         nv_set_memory_type(at, NV_FALSE);
+     }
+ 
++    // Only now are the pages uncached, as the stock expects
++    at->flags.flow_pages = to_flow_pages;
++
+     return NV_OK;
+ 
+ failed:
 diff --git a/kernel-open/nvidia/nv.c b/kernel-open/nvidia/nv.c
-index 4a65676..5181b8b 100644
+index 4a65676..2d638e1 100644
 --- a/kernel-open/nvidia/nv.c
 +++ b/kernel-open/nvidia/nv.c
-@@ -119,7 +119,9 @@
+@@ -32,6 +32,7 @@
+ #include "nvmisc.h"
+ #include "os-interface.h"
+ #include "nv-linux.h"
++#include "nv-flow-pages.h"
+ #include "nv-p2p.h"
+ #include "nv-reg.h"
+ #include "nv-msi.h"
+@@ -119,7 +120,9 @@
  
  #define TEGRA264_STRAP_NV_FUSE_CTRL_OPT_GPU 1U
  
@@ -79,51 +822,141 @@ index 4a65676..5181b8b 100644
  
  MODULE_INFO(supported, "external");
  MODULE_VERSION(NV_VERSION_STRING);
+@@ -582,6 +585,7 @@ nv_module_state_exit(nv_stack_t *sp)
+     nv_kthread_q_stop(&nv_deferred_close_kthread_q);
+     nv_kthread_q_stop(&nv_kthread_q);
+ 
++    nv_flow_pages_exit();
+     nv_destroy_page_pools();
+ 
+     nv_lock_destroy_locks(sp, nv);
+@@ -612,6 +616,8 @@ nv_module_state_init(nv_stack_t *sp)
+         goto exit;
+     }
+ 
++    nv_flow_pages_init();
++
+     rc = nv_kthread_q_init(&nv_deferred_close_kthread_q, "nv_queue");
+     if (rc != 0)
+     {
+@@ -637,6 +643,7 @@ nv_module_state_init(nv_stack_t *sp)
+ exit:
+     if (rc < 0)
+     {
++        nv_flow_pages_exit();
+         nv_destroy_page_pools();
+         nv_lock_destroy_locks(sp, nv);
+     }
+diff --git a/kernel-open/nvidia/nvidia-sources.Kbuild b/kernel-open/nvidia/nvidia-sources.Kbuild
+index d9e2ab8..cf4ddf6 100644
+--- a/kernel-open/nvidia/nvidia-sources.Kbuild
++++ b/kernel-open/nvidia/nvidia-sources.Kbuild
+@@ -23,6 +23,7 @@ NVIDIA_SOURCES += nvidia/nv-p2p.c
+ NVIDIA_SOURCES += nvidia/nv-procfs.c
+ NVIDIA_SOURCES += nvidia/nv-usermap.c
+ NVIDIA_SOURCES += nvidia/nv-vm.c
++NVIDIA_SOURCES += nvidia/nv-flow-pages.c
+ NVIDIA_SOURCES += nvidia/nv-vtophys.c
+ NVIDIA_SOURCES += nvidia/os-interface.c
+ NVIDIA_SOURCES += nvidia/os-mlock.c
+diff --git a/src/nvidia/arch/nvalloc/unix/include/nv-priv.h b/src/nvidia/arch/nvalloc/unix/include/nv-priv.h
+index a3dcebf..9abebdf 100644
+--- a/src/nvidia/arch/nvalloc/unix/include/nv-priv.h
++++ b/src/nvidia/arch/nvalloc/unix/include/nv-priv.h
+@@ -343,6 +343,19 @@ typedef struct
+ 
+     /* This flag is set if _PR3 ACPI method is available to support RTD3. */
+     NvBool pr3_acpi_method_present;
++
++    /* What flow knows about the use of video memory, NULL until it is asked */
++    struct FLOW_MEMORY *pFlowMemory;
++
++    /* NULL while the access counter is off */
++    struct FLOW_COUNTER *pFlowCounter;
++    struct
++    {
++        NvU32  readers;      /* how many files with the list are open */
++        NvBool bWanted;
++        NvBool bPaused;
++        NvBool bUnavailable;
++    } flowCounterState;
+ } nv_priv_t;
+ 
+ #define NV_SET_NV_PRIV(nv,p) ((nv)->priv = (p))
 diff --git a/src/nvidia/arch/nvalloc/unix/include/nv.h b/src/nvidia/arch/nvalloc/unix/include/nv.h
-index 75a5d3f..4a0beda 100644
+index 75a5d3f..0986dc4 100644
 --- a/src/nvidia/arch/nvalloc/unix/include/nv.h
 +++ b/src/nvidia/arch/nvalloc/unix/include/nv.h
-@@ -865,6 +865,9 @@ typedef enum {
+@@ -865,6 +865,20 @@ typedef enum {
  ** where we hide our nv_state_t * ...
  */
  #define NV_SET_NV_STATE(pgpu,p) ((pgpu)->pOsGpuInfo = (p))
 +/* The version of scx_flow that flow follows, and the release of flow-gpusched */
-+#define NV_FLOW_VERSION "5.3.19-r2"
++#define NV_FLOW_VERSION "5.3.19-r3"
++
++/* A piece of the GPU memory of a program, as flow lists it */
++typedef struct
++{
++    NvU64  address;     /* in the address space of the program */
++    NvU64  size;
++    NvU64  age_ms;      /* time since the GPU last used it */
++    NvU64  used_bytes;  /* how much of it was used within the last second */
++    NvBool is_video;    /* in video memory, not in system memory */
++    NvBool has_age;
++} nv_flow_piece_t;
 +
  #define NV_GET_NV_STATE(pGpu) \
      (nv_state_t *)((pGpu) ? (pGpu)->pOsGpuInfo : NULL)
  
-@@ -1209,6 +1212,8 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
+@@ -1209,6 +1223,11 @@ NV_STATUS  NV_API_CALL  rm_pmu_perfmon_get_load  (nvidia_stack_t *, nv_state_t *
  NV_STATUS  NV_API_CALL  rm_power_management      (nvidia_stack_t *, nv_state_t *, nv_pm_action_t);
  NV_STATUS  NV_API_CALL  rm_stop_user_channels    (nvidia_stack_t *, nv_state_t *);
  NV_STATUS  NV_API_CALL  rm_restart_user_channels (nvidia_stack_t *, nv_state_t *);
 +const char* NV_API_CALL rm_get_flow_version      (void);
 +NvBool     NV_API_CALL  rm_is_flow_enabled       (nvidia_stack_t *);
++void       NV_API_CALL  rm_open_flow_pieces      (nvidia_stack_t *, nv_state_t *);
++void       NV_API_CALL  rm_close_flow_pieces     (nvidia_stack_t *, nv_state_t *);
++NV_STATUS  NV_API_CALL  rm_list_flow_pieces      (nvidia_stack_t *, nv_state_t *, nv_flow_piece_t **, NvU32 *, NvU64 *);
  NV_STATUS  NV_API_CALL  rm_save_low_res_mode     (nvidia_stack_t *, nv_state_t *);
  char*      NV_API_CALL  rm_get_gpu_uuid          (nvidia_stack_t *, nv_state_t *);
  const NvU8* NV_API_CALL rm_get_gpu_uuid_raw      (nvidia_stack_t *, nv_state_t *);
+diff --git a/src/nvidia/arch/nvalloc/unix/include/osapi.h b/src/nvidia/arch/nvalloc/unix/include/osapi.h
+index 67f3368..5047d10 100644
+--- a/src/nvidia/arch/nvalloc/unix/include/osapi.h
++++ b/src/nvidia/arch/nvalloc/unix/include/osapi.h
+@@ -192,6 +192,7 @@ NvU64      rm_get_uefi_console_size (nv_state_t *, NvU64 *);
+ void       rm_check_s0ix_regkey_and_platform_support(void);
+ 
+ RM_API    *RmUnixRmApiPrologue      (nv_state_t *, THREAD_STATE_NODE *, NvU32 module);
++void       RmStopFlowCounter        (nv_state_t *);
+ void       RmUnixRmApiEpilogue      (nv_state_t *, THREAD_STATE_NODE *);
+ 
+ static inline NvBool rm_is_system_notebook(void)
 diff --git a/src/nvidia/arch/nvalloc/unix/src/osapi.c b/src/nvidia/arch/nvalloc/unix/src/osapi.c
-index 51c3f09..9c19dc2 100644
+index 51c3f09..c4fdc96 100644
 --- a/src/nvidia/arch/nvalloc/unix/src/osapi.c
 +++ b/src/nvidia/arch/nvalloc/unix/src/osapi.c
-@@ -88,6 +88,7 @@
+@@ -88,6 +88,9 @@
  #include <virtualization/hypervisor/hypervisor.h>
  
  #include "gpu/bus/kern_bus.h"
 +#include "kernel/gpu/gr/kernel_graphics_flow.h"
++#include "kernel/gpu/mem_mgr/flow_memory.h"
++#include "kernel/gpu/uvm/flow_counter.h"
  
  //
  // If timer callback comes when PM resume is in progress, then it can't be
-@@ -2342,6 +2343,8 @@ NV_STATUS NV_API_CALL rm_stop_user_channels(
+@@ -2342,6 +2345,9 @@ NV_STATUS NV_API_CALL rm_stop_user_channels(
      pRmApi = RmUnixRmApiPrologue(pNv, &threadState, RM_LOCK_MODULES_FIFO);
      if (pRmApi != NULL)
      {
++        RmStopFlowCounter(pNv);
 +        kgrflowFinishWork(NV_GET_NV_PRIV_PGPU(pNv));
 +
          params.bDisable = NV_TRUE;
          rmStatus = pRmApi->Control(pRmApi, pNv->rmapi.hClient,
                                     pNv->rmapi.hSubDevice,
-@@ -5130,6 +5133,23 @@ NvU64 rm_get_uefi_console_size(
+@@ -5130,6 +5136,234 @@ NvU64 rm_get_uefi_console_size(
      return fbSize;
  }
  
@@ -144,22 +977,283 @@ index 51c3f09..9c19dc2 100644
 +    return bEnabled;
 +}
 +
++static void RmSuspendFlowCounter(nv_state_t *pNv)
++{
++    nv_priv_t *pNvp = NV_GET_NV_PRIV(pNv);
++
++    if (pNvp->pFlowCounter == NULL)
++        return;
++
++    flowcounterStop(pNvp->pFlowCounter);
++    pNvp->pFlowCounter = NULL;
++    os_unref_dynamic_power(pNv, NV_DYNAMIC_PM_FINE);
++}
++
++//! The API lock must be held for writing.
++void RmStopFlowCounter(nv_state_t *pNv)
++{
++    nv_priv_t *pNvp = NV_GET_NV_PRIV(pNv);
++
++    pNvp->flowCounterState.bWanted = NV_FALSE;
++    RmSuspendFlowCounter(pNv);
++}
++
++/*!
++ * Start the counter if it is wanted and can run. The GPU stays awake while it is
++ * on, as it would forget its settings.
++ */
++static void RmStartFlowCounter(nv_state_t *pNv)
++{
++    nv_priv_t *pNvp = NV_GET_NV_PRIV(pNv);
++
++    if (!pNvp->flowCounterState.bWanted || pNvp->flowCounterState.bPaused ||
++        pNvp->flowCounterState.bUnavailable || (pNvp->pFlowCounter != NULL))
++    {
++        return;
++    }
++
++    if (os_ref_dynamic_power(pNv, NV_DYNAMIC_PM_FINE) != NV_OK)
++        return;
++
++    if (flowcounterStart(pNvp->pGpu, pNv->rmapi.hClient, pNv->rmapi.hSubDevice,
++                         &pNvp->pFlowCounter) != NV_OK)
++    {
++        pNvp->flowCounterState.bUnavailable = NV_TRUE;
++        os_unref_dynamic_power(pNv, NV_DYNAMIC_PM_FINE);
++    }
++}
++
++static void RmSetFlowCounterPaused(OBJGPU *pGpu, NvBool bPaused)
++{
++    nv_state_t        *pNv = NV_GET_NV_STATE(pGpu);
++    nv_priv_t         *pNvp = NV_GET_NV_PRIV(pNv);
++    THREAD_STATE_NODE  threadState;
++
++    if (RmUnixRmApiPrologue(pNv, &threadState, RM_LOCK_MODULES_MEM) == NULL)
++        return;
++
++    pNvp->flowCounterState.bPaused = bPaused;
++    if (bPaused)
++        RmSuspendFlowCounter(pNv);
++    else
++        RmStartFlowCounter(pNv);
++
++    RmUnixRmApiEpilogue(pNv, &threadState);
++}
++
++void RmPauseFlowCounter(OBJGPU *pGpu)
++{
++    RmSetFlowCounterPaused(pGpu, NV_TRUE);
++}
++
++void RmResumeFlowCounter(OBJGPU *pGpu)
++{
++    RmSetFlowCounterPaused(pGpu, NV_FALSE);
++}
++
++static void RmNoteFlowUse(NvU32 processId, NvU64 address, NvU64 size, void *pContext)
++{
++    flowmemNoteSystemUse(pContext, processId, address, size);
++}
++
++//! Find out what was used. The GPU must be awake.
++static void RmSampleFlowMemory(nv_state_t *pNv)
++{
++    nv_priv_t *pNvp = NV_GET_NV_PRIV(pNv);
++
++    if (!flowmemIsSampleDue(pNvp->pFlowMemory))
++        return;
++
++    flowmemSample(pNvp->pGpu, pNvp->pFlowMemory, pNv->rmapi.hClient, pNv->rmapi.hSubDevice);
++
++    pNvp->flowCounterState.bWanted = pNvp->flowCounterState.readers != 0;
++    RmStartFlowCounter(pNv);
++    if ((pNvp->pFlowCounter != NULL) &&
++        (flowcounterTake(pNvp->pFlowCounter, RmNoteFlowUse, pNvp->pFlowMemory) != NV_OK))
++    {
++        RmStopFlowCounter(pNv);
++        pNvp->flowCounterState.bUnavailable = NV_TRUE;
++    }
++}
++
++//! The counter runs for as long as somebody has the list open.
++static void RmCountFlowReaders(nvidia_stack_t *sp, nv_state_t *pNv, NvBool bOpened)
++{
++    THREAD_STATE_NODE  threadState;
++    nv_priv_t         *pNvp = NV_GET_NV_PRIV(pNv);
++    void              *fp;
++
++    NV_ENTER_RM_RUNTIME(sp,fp);
++    threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
++
++    if (rmapiLockAcquire(API_LOCK_FLAGS_NONE, RM_LOCK_MODULES_MEM) == NV_OK)
++    {
++        if (bOpened)
++            pNvp->flowCounterState.readers++;
++        else if ((pNvp->flowCounterState.readers != 0) &&
++                 (--pNvp->flowCounterState.readers == 0))
++            RmStopFlowCounter(pNv);
++
++        rmapiLockRelease();
++    }
++
++    threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);
++    NV_EXIT_RM_RUNTIME(sp,fp);
++}
++
++//! The API lock must be held for writing.
++static NV_STATUS RmListFlowPieces(
++    nv_state_t       *pNv,
++    nv_flow_piece_t **ppPieces,
++    NvU32            *pCount,
++    NvU64            *pFreeBytes
++)
++{
++    OBJGPU    *pGpu = NV_GET_NV_PRIV_PGPU(pNv);
++    nv_priv_t *pNvp = NV_GET_NV_PRIV(pNv);
++    NvU32      count;
++    NV_STATUS  rmStatus;
++
++    if ((pGpu == NULL) || (pNv->rmapi.hClient == 0))
++        return NV_OK;
++
++    flowmemNoteManager();
++
++    // Do not wake up the GPU for a program that does not use it.
++    count = flowmemCountPieces(pGpu);
++    if (count == 0)
++        return NV_OK;
++
++    if (pNvp->pFlowMemory == NULL)
++        pNvp->pFlowMemory = flowmemCreate();
++    if (pNvp->pFlowMemory == NULL)
++        return NV_ERR_NO_MEMORY;
++
++    rmStatus = os_ref_dynamic_power(pNv, NV_DYNAMIC_PM_FINE);
++    if (rmStatus != NV_OK)
++        return rmStatus;
++
++    RmSampleFlowMemory(pNv);
++    os_unref_dynamic_power(pNv, NV_DYNAMIC_PM_FINE);
++
++    *pFreeBytes = flowmemGetFreeBytes(pGpu);
++
++    rmStatus = os_alloc_mem((void **)ppPieces, count * sizeof(**ppPieces));
++    if (rmStatus == NV_OK)
++        *pCount = flowmemListPieces(pGpu, pNvp->pFlowMemory, *ppPieces, count);
++
++    return rmStatus;
++}
++
++//! List the GPU memory of the calling program. Free the list with os_free_mem().
++NV_STATUS NV_API_CALL rm_list_flow_pieces(
++    nvidia_stack_t   *sp,
++    nv_state_t       *pNv,
++    nv_flow_piece_t **ppPieces,
++    NvU32            *pCount,
++    NvU64            *pFreeBytes
++)
++{
++    THREAD_STATE_NODE  threadState;
++    NV_STATUS          rmStatus;
++    void              *fp;
++
++    *ppPieces = NULL;
++    *pCount = 0;
++    *pFreeBytes = 0;
++
++    NV_ENTER_RM_RUNTIME(sp,fp);
++    threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
++
++    rmStatus = rmapiLockAcquire(API_LOCK_FLAGS_NONE, RM_LOCK_MODULES_MEM);
++    if (rmStatus == NV_OK)
++    {
++        rmStatus = RmListFlowPieces(pNv, ppPieces, pCount, pFreeBytes);
++        rmapiLockRelease();
++    }
++
++    threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);
++    NV_EXIT_RM_RUNTIME(sp,fp);
++
++    return rmStatus;
++}
++
++void NV_API_CALL rm_open_flow_pieces(nvidia_stack_t *sp, nv_state_t *pNv)
++{
++    RmCountFlowReaders(sp, pNv, NV_TRUE);
++}
++
++void NV_API_CALL rm_close_flow_pieces(nvidia_stack_t *sp, nv_state_t *pNv)
++{
++    RmCountFlowReaders(sp, pNv, NV_FALSE);
++}
++
  NvBool NV_API_CALL rm_disable_iomap_wc(void)
  {
      OBJSYS *pSys = SYS_GET_INSTANCE();
+diff --git a/src/nvidia/arch/nvalloc/unix/src/osinit.c b/src/nvidia/arch/nvalloc/unix/src/osinit.c
+index 04d0b13..d676d76 100644
+--- a/src/nvidia/arch/nvalloc/unix/src/osinit.c
++++ b/src/nvidia/arch/nvalloc/unix/src/osinit.c
+@@ -94,6 +94,7 @@ _rmIsTdispDsmOnlyBoot
+ #include <class/cl0073.h>
+ #include <class/cl2080.h>
+ #include <class/cl402c.h>
++#include "kernel/gpu/mem_mgr/flow_memory.h"
+ #include <ctrl/ctrl2080/ctrl2080gsp.h>
+ 
+ #include <gpu/dce_client/dce_client.h>
+@@ -1859,6 +1860,10 @@ static void RmUnixFreeRmApi(
+     nv_state_t *nv
+ )
+ {
++    nv_priv_t *nvp = NV_GET_NV_PRIV(nv);
++
++    RmStopFlowCounter(nv);
++
+     if (rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_DESTROY) == NV_OK)
+     {
+         RM_API *pRmApi = rmapiGetInterface(RMAPI_GPU_LOCK_INTERNAL);
+@@ -1868,6 +1873,9 @@ static void RmUnixFreeRmApi(
+             pRmApi->Free(pRmApi, nv->rmapi.hClient, nv->rmapi.hClient);
+         }
+ 
++        flowmemDestroy(nvp->pFlowMemory);
++        nvp->pFlowMemory = NULL;
++
+         portMemSet(&nv->rmapi, 0, sizeof(nv->rmapi));
+ 
+         rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
 diff --git a/src/nvidia/exports_link_command.txt b/src/nvidia/exports_link_command.txt
-index 99560ca..9197d8f 100644
+index 99560ca..d646b7a 100644
 --- a/src/nvidia/exports_link_command.txt
 +++ b/src/nvidia/exports_link_command.txt
-@@ -28,6 +28,8 @@
+@@ -28,6 +28,11 @@
  --undefined=rm_pmu_perfmon_get_load
  --undefined=rm_power_management
  --undefined=rm_stop_user_channels
 +--undefined=rm_get_flow_version
 +--undefined=rm_is_flow_enabled
++--undefined=rm_list_flow_pieces
++--undefined=rm_open_flow_pieces
++--undefined=rm_close_flow_pieces
  --undefined=rm_restart_user_channels
  --undefined=rm_read_registry_dword
  --undefined=rm_run_rc_callback
+diff --git a/src/nvidia/generated/g_mem_desc_nvoc.h b/src/nvidia/generated/g_mem_desc_nvoc.h
+index fa430e9..f1db051 100644
+--- a/src/nvidia/generated/g_mem_desc_nvoc.h
++++ b/src/nvidia/generated/g_mem_desc_nvoc.h
+@@ -418,6 +418,9 @@ typedef struct ADDRESS_TRANSLATION_ *ADDRESS_TRANSLATION;
+ // Indicate if FABRIC_V2 memdesc can be mapped to have traffic over NVLink fabric loopback.
+ #define MEMDESC_FLAGS_ALLOW_FABRIC_LOOPBACK_MAPPING NVBIT64(56)
+ 
++// Only for virtual memory: what it last mapped was not to be compressed
++#define MEMDESC_FLAGS_MAPPED_UNCOMPRESSED          NVBIT64(57)
++
+ //
+ // RM internal allocations owner tags
+ // Total 200 tags are introduced, out of which some are already
 diff --git a/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h b/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h
 index 14e1889..1b9a35e 100644
 --- a/src/nvidia/inc/kernel/gpu/gr/fecs_event_list.h
@@ -586,6 +1680,131 @@ index 0000000..c8224bb
 + * but without that of the GPU, once programs cannot submit more work.
 + */
 +void kgrflowFinishWork(OBJGPU *pGpu);
+diff --git a/src/nvidia/inc/kernel/gpu/mem_mgr/flow_memory.h b/src/nvidia/inc/kernel/gpu/mem_mgr/flow_memory.h
+new file mode 100644
+index 0000000..a613fb7
+--- /dev/null
++++ b/src/nvidia/inc/kernel/gpu/mem_mgr/flow_memory.h
+@@ -0,0 +1,67 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#pragma once
++
++/*!
++ * @file   flow_memory.h
++ * @brief  Tells a program where its GPU memory is, and when the GPU last used it.
++ *
++ * The GPU marks each block of video memory that it reads or writes. Nothing is
++ * collected unless a program asks.
++ *
++ * All functions need the API lock for writing, unless they say otherwise.
++ */
++
++#include "core/core.h"
++#include "nv.h"
++
++typedef struct FLOW_MEMORY FLOW_MEMORY;
++
++//! Returns NULL if there is not enough memory.
++FLOW_MEMORY *flowmemCreate(void);
++
++/*!
++ * The record of used blocks belongs to the client in nv_state_t and goes away
++ * along with it, so this does not free it.
++ */
++void flowmemDestroy(FLOW_MEMORY *pFlowMemory);
++
++//! How many pieces of memory the calling program has in its GPU address spaces
++NvU32 flowmemCountPieces(OBJGPU *pGpu);
++
++//! Fills in up to count pieces and returns how many it filled in.
++NvU32 flowmemListPieces(OBJGPU *pGpu, const FLOW_MEMORY *pFlowMemory,
++                        nv_flow_piece_t *pPieces, NvU32 count);
++
++/*!
++ * Note which blocks were used since the last call. The GPU must be awake. On a
++ * GPU that keeps no such record, the age of all memory stays unknown.
++ */
++void flowmemSample(OBJGPU *pGpu, FLOW_MEMORY *pFlowMemory, NvHandle hClient,
++                   NvHandle hSubdevice);
++
++//! Note that a program just used memory of its own that is in system memory.
++void flowmemNoteSystemUse(FLOW_MEMORY *pFlowMemory, NvU32 processId, NvU64 address,
++                          NvU64 size);
++
++//! Is it time to look at what was used?
++NvBool flowmemIsSampleDue(const FLOW_MEMORY *pFlowMemory);
++
++//! Note that the calling program manages its video memory by asking for its pieces.
++void flowmemNoteManager(void);
++
++/*!
++ * May the calling program have this much more video memory? The driver needs some for
++ * each new channel, and a program whose channels cannot be made slows down to a crawl,
++ * or fails. So a program that manages its video memory does not get the last of it for
++ * large pieces, which can be in system memory instead. All others get what there is.
++ *
++ * The API lock for reading is enough.
++ */
++NvBool flowmemMayTake(OBJGPU *pGpu, NvU64 size);
++
++//! How much video memory is free
++NvU64 flowmemGetFreeBytes(OBJGPU *pGpu);
+diff --git a/src/nvidia/inc/kernel/gpu/uvm/flow_counter.h b/src/nvidia/inc/kernel/gpu/uvm/flow_counter.h
+new file mode 100644
+index 0000000..413c52e
+--- /dev/null
++++ b/src/nvidia/inc/kernel/gpu/uvm/flow_counter.h
+@@ -0,0 +1,46 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#pragma once
++
++/*!
++ * @file   flow_counter.h
++ * @brief  Collects the notes of the GPU about its accesses to memory that is not
++ *         its own, such as system memory.
++ *
++ * The notes are read from their buffer on request, without interrupts. All
++ * functions need the API lock for writing, and the GPU must stay awake between
++ * the start and the stop.
++ */
++
++#include "core/core.h"
++#include "nv.h"
++
++typedef struct FLOW_COUNTER FLOW_COUNTER;
++
++//! Called for each note: the program, the address in its memory, and how much
++typedef void (*FLOW_COUNTER_VISIT)(NvU32 processId, NvU64 address, NvU64 size, void *pContext);
++
++NV_STATUS flowcounterStart(OBJGPU *pGpu, NvHandle hClient, NvHandle hSubdevice,
++                           FLOW_COUNTER **ppFlowCounter);
++
++//! The counter may be NULL, which means that it is off.
++void flowcounterStop(FLOW_COUNTER *pFlowCounter);
++
++/*!
++ * Visit the notes that came in since the last time, and make the GPU count anew.
++ * It notes each part of memory only once until then.
++ */
++NV_STATUS flowcounterTake(FLOW_COUNTER *pFlowCounter, FLOW_COUNTER_VISIT visit,
++                          void *pContext);
++
++/*!
++ * The operating system layer holds the counter of each GPU. It has to pause it
++ * while the module for compute programs sets up, removes or uses the buffer.
++ * Both functions take the API lock, and resuming only starts a counter that was
++ * on.
++ */
++void RmPauseFlowCounter(OBJGPU *pGpu);
++void RmResumeFlowCounter(OBJGPU *pGpu);
 diff --git a/src/nvidia/interface/nvrm_registry.h b/src/nvidia/interface/nvrm_registry.h
 index eb6baaf..ca5c220 100644
 --- a/src/nvidia/interface/nvrm_registry.h
@@ -1912,8 +3131,1305 @@ index 0000000..88b4586
 +
 +    portMemFree(pParams);
 +}
+diff --git a/src/nvidia/src/kernel/gpu/mem_mgr/flow_memory.c b/src/nvidia/src/kernel/gpu/mem_mgr/flow_memory.c
+new file mode 100644
+index 0000000..66ed8bd
+--- /dev/null
++++ b/src/nvidia/src/kernel/gpu/mem_mgr/flow_memory.c
+@@ -0,0 +1,538 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#include "kernel/gpu/mem_mgr/flow_memory.h"
++
++#include "gpu/device/device.h"
++#include "gpu/gpu.h"
++#include "gpu/mem_mgr/heap.h"
++#include "gpu/mem_mgr/mem_desc.h"
++#include "gpu/mem_mgr/mem_mgr.h"
++#include "gpu/mem_mgr/phys_mem_allocator/phys_mem_allocator.h"
++#include "mem_mgr/virtual_mem.h"
++#include "os/os.h"
++#include "rmapi/client.h"
++#include "rmapi/mapping_list.h"
++#include "rmapi/rmapi.h"
++#include "rmapi/rs_utils.h"
++
++#include "class/clc763.h"
++#include "ctrl/ctrlc763.h"
++
++#define FLOWMEM_BITS_PER_WORD   64
++#define FLOWMEM_MAX_BLOCKS      (64 * FLOWMEM_BITS_PER_WORD)
++
++//! The size of a block is this, shifted by the granularity of the record.
++#define FLOWMEM_BLOCK_SHIFT     16
++
++#define FLOWMEM_NS_PER_MS       1000000ULL
++
++//! Programs that ask more often than this share what was found.
++#define FLOWMEM_SAMPLE_NS       (500 * FLOWMEM_NS_PER_MS)
++
++//! What was used within this time counts as used now: two samples.
++#define FLOWMEM_RECENT_NS       (2 * FLOWMEM_SAMPLE_NS)
++
++//! Uses of system memory are kept for areas of this size.
++#define FLOWMEM_AREA_SHIFT      21
++#define FLOWMEM_MAX_AREAS       4096
++#define FLOWMEM_MAX_PROBES      8
++
++// The channels of a device in Vulkan were seen to need between 17 and 33 MB.
++#define FLOWMEM_RESERVE         (64ULL << 20)
++#define FLOWMEM_RESERVE_SHARE   32
++#define FLOWMEM_LARGE_PIECE     (1ULL << 20)
++
++//! A program that has not asked for this long does not manage its memory any more.
++#define FLOWMEM_MANAGER_NS      (10000 * FLOWMEM_NS_PER_MS)
++#define FLOWMEM_MAX_MANAGERS    16
++
++//! The last use of an area of system memory by a program
++typedef struct
++{
++    NvU64 area;
++    NvU64 usedAt;       //!< zero if this entry is free
++    NvU32 processId;
++} FLOWMEM_SYSTEM_USE;
++
++struct FLOW_MEMORY
++{
++    NvHandle hRecord;                       //!< NV01_NULL_OBJECT if none
++    NvBool   bUnavailable;
++    NvU32    blockShift;
++    NvU64    sampledAt;
++    NvU64    usedAt[FLOWMEM_MAX_BLOCKS];    //!< zero if the block is not watched
++    FLOWMEM_SYSTEM_USE systemUses[FLOWMEM_MAX_AREAS];
++};
++
++//! A program that manages its video memory
++typedef struct
++{
++    NvU32 processId;
++    NvU64 askedAt;      //!< zero if this entry is free
++} FLOWMEM_MANAGER;
++
++static FLOWMEM_MANAGER flowmemManagers[FLOWMEM_MAX_MANAGERS];
++
++//! Called for each piece of memory, returns NV_FALSE to stop
++typedef NvBool (*FLOWMEM_VISIT)(const CLI_DMA_MAPPING_INFO *pMapping, void *pContext);
++
++typedef struct
++{
++    const FLOW_MEMORY *pFlowMemory;
++    nv_flow_piece_t   *pPieces;
++    NvU32              count;
++    NvU32              filled;
++    NvU64              now;
++} FLOWMEM_LIST;
++
++FLOW_MEMORY *
++flowmemCreate(void)
++{
++    FLOW_MEMORY *pFlowMemory = portMemAllocNonPaged(sizeof(*pFlowMemory));
++
++    if (pFlowMemory != NULL)
++        portMemSet(pFlowMemory, 0, sizeof(*pFlowMemory));
++
++    return pFlowMemory;
++}
++
++void
++flowmemDestroy(FLOW_MEMORY *pFlowMemory)
++{
++    portMemFree(pFlowMemory);
++}
++
++static NvBool
++_flowmemVisitDevice(Device *pDevice, FLOWMEM_VISIT visit, void *pContext)
++{
++    PNODE pMemoryNode;
++
++    btreeEnumStart(0, &pMemoryNode, pDevice->DevMemoryTable);
++    while (pMemoryNode != NULL)
++    {
++        VirtualMemory *pVirtualMemory = pMemoryNode->Data;
++        PNODE          pMappingNode;
++
++        btreeEnumNext(&pMemoryNode, pDevice->DevMemoryTable);
++        if (pVirtualMemory == NULL)
++            continue;
++
++        btreeEnumStart(0, &pMappingNode, pVirtualMemory->pDmaMappingList);
++        while (pMappingNode != NULL)
++        {
++            const CLI_DMA_MAPPING_INFO *pMapping = pMappingNode->Data;
++
++            btreeEnumNext(&pMappingNode, pVirtualMemory->pDmaMappingList);
++            if ((pMapping->pMemDesc != NULL) && !visit(pMapping, pContext))
++                return NV_FALSE;
++        }
++    }
++
++    return NV_TRUE;
++}
++
++static void
++_flowmemVisitOwnPieces(OBJGPU *pGpu, FLOWMEM_VISIT visit, void *pContext)
++{
++    const NvU32  processId = osGetCurrentProcess();
++    RmClient   **ppClient;
++
++    for (ppClient = serverutilGetFirstClientUnderLock();
++         ppClient != NULL;
++         ppClient = serverutilGetNextClientUnderLock(ppClient))
++    {
++        RsClient *pRsClient = staticCast(*ppClient, RsClient);
++        Device   *pDevice;
++
++        if (((*ppClient)->ProcID != processId) ||
++            (pRsClient->type == CLIENT_TYPE_KERNEL) ||
++            (deviceGetByGpu(pRsClient, pGpu, NV_TRUE, &pDevice) != NV_OK))
++        {
++            continue;
++        }
++
++        if (!_flowmemVisitDevice(pDevice, visit, pContext))
++            return;
++    }
++}
++
++static NvBool
++_flowmemCountPiece(const CLI_DMA_MAPPING_INFO *pMapping, void *pContext)
++{
++    (*(NvU32 *)pContext)++;
++    return NV_TRUE;
++}
++
++NvU32
++flowmemCountPieces(OBJGPU *pGpu)
++{
++    NvU32 count = 0;
++
++    _flowmemVisitOwnPieces(pGpu, _flowmemCountPiece, &count);
++
++    return count;
++}
++
++/*!
++ * The newest use of what a piece covers, and how much of it is in use. Blocks that it
++ * covers in part are shared with its neighbours, and count as its newest use only if
++ * it covers no block fully.
++ */
++typedef struct
++{
++    NvU64  full;
++    NvU64  partial;
++    NvBool bHasFull;
++    NvU64  recentBytes;
++    NvU64  now;
++} FLOWMEM_USE;
++
++static void
++_flowmemAddUse(FLOWMEM_USE *pUse, NvU64 usedAt, NvU64 bytes, NvBool bFull)
++{
++    if ((usedAt != 0) && (pUse->now - usedAt < FLOWMEM_RECENT_NS))
++        pUse->recentBytes += bytes;
++
++    if (bFull)
++    {
++        pUse->full     = NV_MAX(pUse->full, usedAt);
++        pUse->bHasFull = NV_TRUE;
++    }
++    else
++    {
++        pUse->partial = NV_MAX(pUse->partial, usedAt);
++    }
++}
++
++static NvU64
++_flowmemGetNewestUse(const FLOWMEM_USE *pUse)
++{
++    return pUse->bHasFull ? pUse->full : pUse->partial;
++}
++
++static void
++_flowmemAddBlock
++(
++    const FLOW_MEMORY *pFlowMemory,
++    FLOWMEM_USE       *pUse,
++    NvU64              block,
++    NvU64              covered
++)
++{
++    if ((covered != 0) && (block < FLOWMEM_MAX_BLOCKS))
++    {
++        _flowmemAddUse(pUse, pFlowMemory->usedAt[block], covered,
++                       covered == NVBIT64(pFlowMemory->blockShift));
++    }
++}
++
++//! What the GPU used of this video memory. Nothing is added if that is not known.
++static void
++_flowmemAddVideoUse(const FLOW_MEMORY *pFlowMemory, MEMORY_DESCRIPTOR *pMemDesc, FLOWMEM_USE *pUse)
++{
++    const NvU64 size    = memdescGetSize(pMemDesc);
++    NvU64       block   = 0;
++    NvU64       covered = 0;
++    NvU64       offset  = 0;
++
++    if (pFlowMemory->hRecord == NV01_NULL_OBJECT)
++        return;
++
++    while (offset < size)
++    {
++        const NvU64 address = memdescGetPhysAddr(pMemDesc, AT_GPU, offset);
++        const NvU64 page    = memdescGetPageSize(pMemDesc, AT_GPU);
++        NvU64       length  = NVBIT64(pFlowMemory->blockShift) -
++                              (address & (NVBIT64(pFlowMemory->blockShift) - 1));
++
++        // Memory is only known to be contiguous within one of its pages.
++        if (!memdescGetContiguity(pMemDesc, AT_GPU) && (page != 0))
++            length = NV_MIN(length, page - (address & (page - 1)));
++        length = NV_MIN(length, size - offset);
++
++        if (address >> pFlowMemory->blockShift != block)
++        {
++            _flowmemAddBlock(pFlowMemory, pUse, block, covered);
++            block   = address >> pFlowMemory->blockShift;
++            covered = 0;
++        }
++
++        covered += length;
++        offset  += length;
++    }
++    _flowmemAddBlock(pFlowMemory, pUse, block, covered);
++}
++
++/*!
++ * Returns the entry of the area, or else the one to replace, which is free or the
++ * oldest of those where the area could be.
++ */
++static NvU32
++_flowmemFindSystemUse(const FLOW_MEMORY *pFlowMemory, NvU32 processId, NvU64 area)
++{
++    const NvU64 hash  = (area ^ ((NvU64)processId << 24)) * 0x9E3779B97F4A7C15ULL;
++    const NvU32 first = (NvU32)(hash >> 40);
++    NvU32       best  = first % FLOWMEM_MAX_AREAS;
++    NvU32       i;
++
++    for (i = 0; i < FLOWMEM_MAX_PROBES; i++)
++    {
++        const NvU32               index = (first + i) % FLOWMEM_MAX_AREAS;
++        const FLOWMEM_SYSTEM_USE *pUse  = &pFlowMemory->systemUses[index];
++
++        if ((pUse->usedAt != 0) && (pUse->area == area) && (pUse->processId == processId))
++            return index;
++        if (pUse->usedAt < pFlowMemory->systemUses[best].usedAt)
++            best = index;
++    }
++
++    return best;
++}
++
++void
++flowmemNoteSystemUse(FLOW_MEMORY *pFlowMemory, NvU32 processId, NvU64 address, NvU64 size)
++{
++    const NvU64 now = osGetMonotonicTimeNs();
++    NvU64       area;
++
++    for (area = address >> FLOWMEM_AREA_SHIFT;
++         area <= (address + size - 1) >> FLOWMEM_AREA_SHIFT; area++)
++    {
++        FLOWMEM_SYSTEM_USE *pUse =
++            &pFlowMemory->systemUses[_flowmemFindSystemUse(pFlowMemory, processId, area)];
++
++        pUse->area      = area;
++        pUse->processId = processId;
++        pUse->usedAt    = now;
++    }
++}
++
++//! What the calling program used of this system memory
++static void
++_flowmemAddSystemUse(const FLOW_MEMORY *pFlowMemory, NvU64 address, NvU64 size, FLOWMEM_USE *pUse)
++{
++    const NvU32 processId = osGetCurrentProcess();
++    NvU64       area;
++
++    if (size == 0)
++        return;
++
++    for (area = address >> FLOWMEM_AREA_SHIFT;
++         area <= (address + size - 1) >> FLOWMEM_AREA_SHIFT; area++)
++    {
++        const FLOWMEM_SYSTEM_USE *pEntry =
++            &pFlowMemory->systemUses[_flowmemFindSystemUse(pFlowMemory, processId, area)];
++        const NvBool bFound  = (pEntry->area == area) && (pEntry->processId == processId);
++        const NvU64  start   = NV_MAX(area << FLOWMEM_AREA_SHIFT, address);
++        const NvU64  end     = NV_MIN((area + 1) << FLOWMEM_AREA_SHIFT, address + size);
++
++        _flowmemAddUse(pUse, bFound ? pEntry->usedAt : 0, end - start,
++                       end - start == NVBIT64(FLOWMEM_AREA_SHIFT));
++    }
++}
++
++static NvBool
++_flowmemListPiece(const CLI_DMA_MAPPING_INFO *pMapping, void *pContext)
++{
++    FLOWMEM_LIST    *pList = pContext;
++    nv_flow_piece_t *pPiece;
++    FLOWMEM_USE      use   = {0};
++    NvU64            usedAt;
++
++    if (pList->filled == pList->count)
++        return NV_FALSE;
++
++    pPiece            = &pList->pPieces[pList->filled++];
++    pPiece->address   = pMapping->DmaOffset;
++    pPiece->size      = memdescGetSize(pMapping->pMemDesc);
++    pPiece->is_video  = memdescGetAddressSpace(pMapping->pMemDesc) == ADDR_FBMEM;
++    use.now           = pList->now;
++    if (pPiece->is_video)
++        _flowmemAddVideoUse(pList->pFlowMemory, pMapping->pMemDesc, &use);
++    else
++        _flowmemAddSystemUse(pList->pFlowMemory, pPiece->address, pPiece->size, &use);
++    usedAt            = _flowmemGetNewestUse(&use);
++    pPiece->has_age   = usedAt != 0;
++    pPiece->age_ms    = pPiece->has_age ?
++                        (pList->now - usedAt) / FLOWMEM_NS_PER_MS : 0;
++    pPiece->used_bytes = use.recentBytes;
++
++    return NV_TRUE;
++}
++
++NvU32
++flowmemListPieces
++(
++    OBJGPU            *pGpu,
++    const FLOW_MEMORY *pFlowMemory,
++    nv_flow_piece_t   *pPieces,
++    NvU32              count
++)
++{
++    FLOWMEM_LIST list = { pFlowMemory, pPieces, count, 0, osGetMonotonicTimeNs() };
++
++    _flowmemVisitOwnPieces(pGpu, _flowmemListPiece, &list);
++
++    return list.filled;
++}
++
++static NvBool
++_flowmemHasBit(const NvU64 *pWords, NvU32 block)
++{
++    return (pWords[block / FLOWMEM_BITS_PER_WORD] &
++            NVBIT64(block % FLOWMEM_BITS_PER_WORD)) != 0;
++}
++
++//! Start the record. All blocks count as used just now.
++static void
++_flowmemStart
++(
++    OBJGPU      *pGpu,
++    FLOW_MEMORY *pFlowMemory,
++    NvHandle     hClient,
++    NvHandle     hSubdevice
++)
++{
++    NV_VIDMEM_ACCESS_BIT_ALLOCATION_PARAMS  params = {0};
++    RM_API                                 *pRmApi = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++    const NvU64                             now    = osGetMonotonicTimeNs();
++    NvU32                                   block;
++
++    if (!gpuIsClassSupported(pGpu, MMU_VIDMEM_ACCESS_BIT_BUFFER) ||
++        (pRmApi->Alloc(pRmApi, hClient, hSubdevice, &pFlowMemory->hRecord,
++                       MMU_VIDMEM_ACCESS_BIT_BUFFER, &params,
++                       sizeof(params)) != NV_OK))
++    {
++        pFlowMemory->hRecord      = NV01_NULL_OBJECT;
++        pFlowMemory->bUnavailable = NV_TRUE;
++        return;
++    }
++
++    pFlowMemory->blockShift = FLOWMEM_BLOCK_SHIFT + params.granularity;
++    for (block = 0; block < FLOWMEM_MAX_BLOCKS; block++)
++        pFlowMemory->usedAt[block] = _flowmemHasBit(params.accessBitMask, block) ? now : 0;
++}
++
++NvBool
++flowmemIsSampleDue(const FLOW_MEMORY *pFlowMemory)
++{
++    return osGetMonotonicTimeNs() - pFlowMemory->sampledAt >= FLOWMEM_SAMPLE_NS;
++}
++
++void
++flowmemSample
++(
++    OBJGPU      *pGpu,
++    FLOW_MEMORY *pFlowMemory,
++    NvHandle     hClient,
++    NvHandle     hSubdevice
++)
++{
++    NVC763_CTRL_VIDMEM_ACCESS_BIT_BUFFER_DUMP_PARAMS  params = {0};
++    RM_API                                           *pRmApi = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++    const NvU64                                       now    = osGetMonotonicTimeNs();
++    NvU32                                             block;
++
++    pFlowMemory->sampledAt = now;
++    if (pFlowMemory->bUnavailable)
++        return;
++
++    if (pFlowMemory->hRecord == NV01_NULL_OBJECT)
++    {
++        _flowmemStart(pGpu, pFlowMemory, hClient, hSubdevice);
++        if (pFlowMemory->bUnavailable)
++            return;
++    }
++
++    params.op_enum = NVC763_CTRL_VIDMEM_ACCESS_BIT_BUFFER_OP_CURRENT;
++    if (pRmApi->Control(pRmApi, hClient, pFlowMemory->hRecord,
++                        NVC763_CTRL_CMD_VIDMEM_ACCESS_BIT_DUMP, &params,
++                        sizeof(params)) != NV_OK)
++    {
++        pRmApi->Free(pRmApi, hClient, pFlowMemory->hRecord);
++        pFlowMemory->hRecord      = NV01_NULL_OBJECT;
++        pFlowMemory->bUnavailable = NV_TRUE;
++        return;
++    }
++
++    for (block = 0; block < FLOWMEM_MAX_BLOCKS; block++)
++    {
++        if ((pFlowMemory->usedAt[block] != 0) && _flowmemHasBit(params.accessBits, block))
++            pFlowMemory->usedAt[block] = now;
++    }
++}
++
++NvU64
++flowmemGetFreeBytes(OBJGPU *pGpu)
++{
++    Heap  *pHeap     = GPU_GET_HEAP(pGpu);
++    NvU64  freeBytes = 0;
++
++    if ((pHeap != NULL) && memmgrIsPmaInitialized(GPU_GET_MEMORY_MANAGER(pGpu)))
++        pmaGetFreeMemory(pHeap->pPmaObject, &freeBytes);
++
++    return freeBytes;
++}
++
++void
++flowmemNoteManager(void)
++{
++    const NvU32      processId = osGetCurrentProcess();
++    FLOWMEM_MANAGER *pOldest   = &flowmemManagers[0];
++    NvU32            i;
++
++    for (i = 0; i < FLOWMEM_MAX_MANAGERS; i++)
++    {
++        FLOWMEM_MANAGER *pManager = &flowmemManagers[i];
++
++        if (pManager->processId == processId)
++        {
++            pOldest = pManager;
++            break;
++        }
++        if (pManager->askedAt < pOldest->askedAt)
++            pOldest = pManager;
++    }
++
++    pOldest->processId = processId;
++    pOldest->askedAt   = osGetMonotonicTimeNs();
++}
++
++static NvBool
++_flowmemIsManager(void)
++{
++    const NvU32 processId = osGetCurrentProcess();
++    NvU32       i;
++
++    for (i = 0; i < FLOWMEM_MAX_MANAGERS; i++)
++    {
++        const FLOWMEM_MANAGER *pManager = &flowmemManagers[i];
++
++        if ((pManager->askedAt != 0) && (pManager->processId == processId))
++            return osGetMonotonicTimeNs() - pManager->askedAt < FLOWMEM_MANAGER_NS;
++    }
++
++    return NV_FALSE;
++}
++
++NvBool
++flowmemMayTake(OBJGPU *pGpu, NvU64 size)
++{
++    const Heap *pHeap      = GPU_GET_HEAP(pGpu);
++    NvU64       freeBytes  = 0;
++    NvU64       totalBytes = 0;
++
++    if ((size < FLOWMEM_LARGE_PIECE) || !_flowmemIsManager() || (pHeap == NULL) ||
++        !memmgrIsPmaInitialized(GPU_GET_MEMORY_MANAGER(pGpu)))
++    {
++        return NV_TRUE;
++    }
++
++    pmaGetFreeMemory(pHeap->pPmaObject, &freeBytes);
++    pmaGetTotalMemory(pHeap->pPmaObject, &totalBytes);
++
++    return size + NV_MIN(FLOWMEM_RESERVE, totalBytes / FLOWMEM_RESERVE_SHARE) <= freeBytes;
++}
+diff --git a/src/nvidia/src/kernel/gpu/mem_mgr/mem_scrub.c b/src/nvidia/src/kernel/gpu/mem_mgr/mem_scrub.c
+index 8f94e72..6ead945 100644
+--- a/src/nvidia/src/kernel/gpu/mem_mgr/mem_scrub.c
++++ b/src/nvidia/src/kernel/gpu/mem_mgr/mem_scrub.c
+@@ -785,6 +785,13 @@ _scrubGetFreeEntries
+     return MAX_SCRUB_ITEMS - pScrubber->scrubListSize;
+ }
+ 
++/*
++ * _serviceInterrupts() sleeps for a whole tick of the scheduler, which is up to 10 ms.
++ * To clear a few MB takes far less, so the first wait is a short one.
++ */
++#define SCRUB_SHORT_WAIT_NS   (2 * 1000 * 1000)
++#define SCRUB_SHORT_DELAY_US  10
++
+ /**
+  * helper function to return the max semaphore id that we need to wait for
+  * array of scrub works
+@@ -866,14 +873,22 @@ _scrubWaitAndSave
+     RMTIMEOUT  timeout;
+     OBJGPU    *pGpu   = pScrubber->pGpu;
+     NV_STATUS  status = NV_OK;
++    NvU64      shortWaitEnd;
+ 
+     if (itemsToSave == 0)
+         goto done;
+ 
+     gpuSetTimeout(pGpu, GPU_TIMEOUT_DEFAULT, &timeout, 0);
++    shortWaitEnd = osGetMonotonicTimeNs() + SCRUB_SHORT_WAIT_NS;
+ 
+     while (_scrubCheckProgress(pScrubber) < (pScrubber->lastSeenIdByClient + itemsToSave))
+     {
++        if (osGetMonotonicTimeNs() < shortWaitEnd)
++        {
++            osDelayUs(SCRUB_SHORT_DELAY_US);
++            continue;
++        }
++
+         _serviceInterrupts(pScrubber);
+ 
+         status = gpuCheckTimeout(pGpu, &timeout);
+diff --git a/src/nvidia/src/kernel/gpu/uvm/flow_counter.c b/src/nvidia/src/kernel/gpu/uvm/flow_counter.c
+new file mode 100644
+index 0000000..c6c339e
+--- /dev/null
++++ b/src/nvidia/src/kernel/gpu/uvm/flow_counter.c
+@@ -0,0 +1,434 @@
++/*
++ * SPDX-FileCopyrightText: Copyright (c) 2027 Galih Tama <galpt@v.recipes>
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#include "kernel/gpu/uvm/flow_counter.h"
++
++#include "core/locks.h"
++#include "gpu/gpu.h"
++#include "kernel/gpu/fifo/kernel_channel.h"
++#include "kernel/gpu/fifo/kernel_fifo.h"
++#include "gpu/uvm/uvm.h"
++#include "kernel/gpu/uvm/access_cntr_buffer.h"
++#include "kernel/gpu/mem_mgr/ce_utils.h"
++#include "kernel/gpu/mem_mgr/channel_utils.h"
++#include "gpu/mem_mgr/mem_mgr.h"
++#include "os/os.h"
++#include "rmapi/rmapi.h"
++
++#include "class/cl0000.h"
++#include "class/cl0050.h"
++#include "class/cl906f.h"
++#include "class/clc365.h"
++#include "class/clc46f.h"
++#include "ctrl/ctrlc365.h"
++#include "alloc/alloc_access_counter_buffer.h"
++
++//! How many accesses to an area lead to a note
++#define FLOWCOUNTER_THRESHOLD       16
++
++#define FLOWCOUNTER_GRANULARITY     NVC365_CTRL_ACCESS_COUNTER_GRANULARITY_2M
++#define FLOWCOUNTER_AREA_SIZE       (2ULL << 20)
++
++#define FLOWCOUNTER_NOTE_WORDS      (NVC365_NOTIFY_BUF_SIZE / sizeof(NvU32))
++
++//! How long to wait for a note that the GPU announced but has yet to write
++#define FLOWCOUNTER_WAIT_US         10
++#define FLOWCOUNTER_MAX_WAITS       100
++
++struct FLOW_COUNTER
++{
++    OBJGPU         *pGpu;
++    CeUtils        *pChannelOwner;  //!< for commands, apart from the work of the driver
++    NvHandle        hClient;
++    NvHandle        hSubdevice;
++    NvHandle        hBuffer;
++    NvBool          bBorrowed;      //!< the buffer belongs to the module for compute programs
++    void           *pBuffer;
++    NvU32           bufferNotes;    //!< how many notes the buffer can hold
++    INST_BLOCK_DESC lastInstance;   //!< what the last note told about its program
++    NvU32           lastProcessId;  //!< 0 if it has gone
++};
++
++static NV_STATUS
++_flowcounterControl(const FLOW_COUNTER *pFlowCounter, NvU32 command, void *pParams, NvU32 size)
++{
++    RM_API *pRmApi = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++
++    return pRmApi->Control(pRmApi, pFlowCounter->hClient, pFlowCounter->hBuffer,
++                           command, pParams, size);
++}
++
++static NV_STATUS
++_flowcounterEnable(const FLOW_COUNTER *pFlowCounter, NvBool bEnable)
++{
++    NVC365_CTRL_ACCESS_CNTR_BUFFER_ENABLE_PARAMS params = {0};
++
++    // The driver keeps the interrupt off while it does not own it.
++    params.intrOwnership = bEnable ?
++                           NVC365_CTRL_ACCESS_COUNTER_INTERRUPT_OWNERSHIP_NOT_RM :
++                           NVC365_CTRL_ACCESS_COUNTER_INTERRUPT_OWNERSHIP_RM;
++    params.enable = bEnable;
++
++    return _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_ENABLE,
++                               &params, sizeof(params));
++}
++
++static NV_STATUS
++_flowcounterConfigure(FLOW_COUNTER *pFlowCounter)
++{
++    NVC365_CTRL_ACCESS_CNTR_SET_CONFIG_PARAMS params = {0};
++
++    params.mimcGranularity = FLOWCOUNTER_GRANULARITY;
++    params.momcGranularity = NVC365_CTRL_ACCESS_COUNTER_GRANULARITY_64K;
++    params.mimcLimit       = NVC365_CTRL_ACCESS_COUNTER_USE_LIMIT_FULL;
++    params.momcLimit       = NVC365_CTRL_ACCESS_COUNTER_USE_LIMIT_NONE;
++    params.threshold       = FLOWCOUNTER_THRESHOLD;
++    params.cmd             = NVC365_CTRL_ACCESS_COUNTER_SET_MIMC_GRANULARITY |
++                             NVC365_CTRL_ACCESS_COUNTER_SET_MOMC_GRANULARITY |
++                             NVC365_CTRL_ACCESS_COUNTER_SET_MIMC_LIMIT |
++                             NVC365_CTRL_ACCESS_COUNTER_SET_MOMC_LIMIT |
++                             NVC365_CTRL_ACCESS_COUNTER_SET_THRESHOLD;
++
++    return _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_SET_CONFIG,
++                               &params, sizeof(params));
++}
++
++/*!
++ * A GPU has one buffer. The module for compute programs reserves it whenever one
++ * of them starts, which many games do, but hardly ever turns it on.
++ */
++static NvBool
++_flowcounterBorrowBuffer(FLOW_COUNTER *pFlowCounter)
++{
++    OBJUVM              *pUvm = GPU_GET_UVM(pFlowCounter->pGpu);
++    AccessCounterBuffer *pOwned = pUvm->pAccessCounterBuffers[0].pAccessCounterBuffer;
++
++    if (pOwned == NULL)
++        return NV_FALSE;
++
++    pFlowCounter->bBorrowed  = NV_TRUE;
++    pFlowCounter->hClient    = RES_GET_CLIENT_HANDLE(pOwned);
++    pFlowCounter->hSubdevice = RES_GET_PARENT_HANDLE(pOwned);
++    pFlowCounter->hBuffer    = RES_GET_HANDLE(pOwned);
++
++    return NV_TRUE;
++}
++
++static NV_STATUS
++_flowcounterAllocBuffer(FLOW_COUNTER *pFlowCounter)
++{
++    NV_ACCESS_COUNTER_NOTIFY_BUFFER_ALLOC_PARAMS  allocParams = {0};
++    RM_API                                       *pRmApi = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++
++    return pRmApi->Alloc(pRmApi, pFlowCounter->hClient, pFlowCounter->hSubdevice,
++                         &pFlowCounter->hBuffer, ACCESS_COUNTER_NOTIFY_BUFFER,
++                         &allocParams, sizeof(allocParams));
++}
++
++static NV_STATUS
++_flowcounterMapBuffer(FLOW_COUNTER *pFlowCounter)
++{
++    NVC365_CTRL_ACCESS_CNTR_BUFFER_GET_SIZE_PARAMS  sizeParams  = {0};
++    RM_API                                         *pRmApi      = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
++        _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_GET_SIZE,
++                            &sizeParams, sizeof(sizeParams)));
++    pFlowCounter->bufferNotes = sizeParams.accessCntrBufferSize / NVC365_NOTIFY_BUF_SIZE;
++    NV_CHECK_OR_RETURN(LEVEL_ERROR, pFlowCounter->bufferNotes != 0, NV_ERR_INVALID_STATE);
++
++    return pRmApi->MapToCpu(pRmApi, pFlowCounter->hClient, pFlowCounter->hSubdevice,
++                            pFlowCounter->hBuffer, 0, sizeParams.accessCntrBufferSize,
++                            &pFlowCounter->pBuffer, 0);
++}
++
++static NV_STATUS
++_flowcounterCreateChannel(FLOW_COUNTER *pFlowCounter)
++{
++    NV0050_ALLOCATION_PARAMETERS params = {0};
++    NV_STATUS                    status;
++
++    params.flags = DRF_DEF(0050_CEUTILS, _FLAGS, _NO_BAR1_USE, _TRUE);
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_MEM));
++    status = objCreate(&pFlowCounter->pChannelOwner, GPU_GET_MEMORY_MANAGER(pFlowCounter->pGpu),
++                       CeUtils, pFlowCounter->pGpu, NULL, &params);
++    rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
++
++    return status;
++}
++
++static void
++_flowcounterDestroyChannel(FLOW_COUNTER *pFlowCounter)
++{
++    if (pFlowCounter->pChannelOwner == NULL)
++        return;
++
++    NV_ASSERT_OR_RETURN_VOID(rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_MEM) == NV_OK);
++    objDelete(pFlowCounter->pChannelOwner);
++    pFlowCounter->pChannelOwner = NULL;
++    rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
++}
++
++static void
++_flowcounterFree(FLOW_COUNTER *pFlowCounter)
++{
++    RM_API *pRmApi = rmapiGetInterface(RMAPI_API_LOCK_INTERNAL);
++
++    _flowcounterDestroyChannel(pFlowCounter);
++
++    if (pFlowCounter->pBuffer != NULL)
++    {
++        pRmApi->UnmapFromCpu(pRmApi, pFlowCounter->hClient, pFlowCounter->hSubdevice,
++                             pFlowCounter->hBuffer, pFlowCounter->pBuffer, 0,
++                             osGetCurrentProcess());
++    }
++    if ((pFlowCounter->hBuffer != NV01_NULL_OBJECT) && !pFlowCounter->bBorrowed)
++        pRmApi->Free(pRmApi, pFlowCounter->hClient, pFlowCounter->hBuffer);
++
++    portMemFree(pFlowCounter);
++}
++
++NV_STATUS
++flowcounterStart
++(
++    OBJGPU        *pGpu,
++    NvHandle       hClient,
++    NvHandle       hSubdevice,
++    FLOW_COUNTER **ppFlowCounter
++)
++{
++    FLOW_COUNTER *pFlowCounter = portMemAllocNonPaged(sizeof(*pFlowCounter));
++    NV_STATUS     status;
++
++    if (pFlowCounter == NULL)
++        return NV_ERR_NO_MEMORY;
++
++    portMemSet(pFlowCounter, 0, sizeof(*pFlowCounter));
++    pFlowCounter->pGpu       = pGpu;
++    pFlowCounter->hClient    = hClient;
++    pFlowCounter->hSubdevice = hSubdevice;
++
++    status = _flowcounterCreateChannel(pFlowCounter);
++    if ((status == NV_OK) && !_flowcounterBorrowBuffer(pFlowCounter))
++        status = _flowcounterAllocBuffer(pFlowCounter);
++    if (status == NV_OK)
++        status = _flowcounterMapBuffer(pFlowCounter);
++    if (status == NV_OK)
++        status = _flowcounterConfigure(pFlowCounter);
++    if (status == NV_OK)
++        status = _flowcounterEnable(pFlowCounter, NV_TRUE);
++
++    if (status != NV_OK)
++    {
++        _flowcounterFree(pFlowCounter);
++        return status;
++    }
++
++    *ppFlowCounter = pFlowCounter;
++    return NV_OK;
++}
++
++void
++flowcounterStop(FLOW_COUNTER *pFlowCounter)
++{
++    if (pFlowCounter == NULL)
++        return;
++
++    NV_ASSERT_OK(_flowcounterEnable(pFlowCounter, NV_FALSE));
++    _flowcounterFree(pFlowCounter);
++}
++
++//! Returns the size of the commands in bytes.
++static NvU32
++_flowcounterFillClear(OBJCHANNEL *pChannel, NvU32 putIndex)
++{
++    const NvU64 doneAddress = pChannel->pbGpuVA + pChannel->semaOffset;
++    NvU8  *pStart = pChannel->pbCpuVA + (putIndex * pChannel->methodSizePerBlock);
++    NvU32 *pPtr   = (NvU32 *)pStart;
++
++    NV_PUSH_INC_4U(RM_SUBCHANNEL,
++                   NVC46F_MEM_OP_A, 0,
++                   NVC46F_MEM_OP_B, 0,
++                   NVC46F_MEM_OP_C, 0,
++                   NVC46F_MEM_OP_D, DRF_DEF(C46F, _MEM_OP_D, _OPERATION, _ACCESS_COUNTER_CLR) |
++                                    DRF_DEF(C46F, _MEM_OP_D, _ACCESS_COUNTER_CLR_TYPE, _ALL));
++    // Tells the channel that this entry can be used again.
++    NV_PUSH_INC_4U(RM_SUBCHANNEL,
++                   NV906F_SEMAPHOREA, NvU64_HI32(doneAddress),
++                   NV906F_SEMAPHOREB, NvU64_LO32(doneAddress),
++                   NV906F_SEMAPHOREC, putIndex,
++                   NV906F_SEMAPHORED, DRF_DEF(906F, _SEMAPHORED, _OPERATION, _RELEASE) |
++                                      DRF_DEF(906F, _SEMAPHORED, _RELEASE_SIZE, _4BYTE) |
++                                      DRF_DEF(906F, _SEMAPHORED, _RELEASE_WFI, _DIS));
++
++    return (NvU32)((NvU8 *)pPtr - pStart);
++}
++
++static NV_STATUS
++_flowcounterSubmitClear(OBJCHANNEL *pChannel)
++{
++    MemoryManager *pMemoryManager = GPU_GET_MEMORY_MANAGER(pChannel->pGpu);
++    const NvU32    transferFlags  = TRANSFER_FLAGS_SHADOW_ALLOC | TRANSFER_FLAGS_SHADOW_INIT_MEM;
++    const NvBool   bMap           = pChannel->pbCpuVA == NULL;
++    NvU32          putIndex;
++    NvU32          size;
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, channelWaitForFreeEntry(pChannel, &putIndex));
++
++    if (bMap)
++    {
++        pChannel->pbCpuVA = memmgrMemDescBeginTransfer(pMemoryManager, pChannel->pChannelBufferMemdesc,
++                                                       transferFlags);
++        NV_ASSERT_OR_RETURN(pChannel->pbCpuVA != NULL, NV_ERR_GENERIC);
++    }
++
++    size = _flowcounterFillClear(pChannel, putIndex);
++
++    if (bMap)
++    {
++        memmgrMemDescEndTransfer(pMemoryManager, pChannel->pChannelBufferMemdesc, transferFlags);
++        pChannel->pbCpuVA = NULL;
++    }
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, channelFillGpFifo(pChannel, putIndex, size));
++    pChannel->lastSubmittedEntry = putIndex;
++
++    return NV_OK;
++}
++
++static NV_STATUS
++_flowcounterClear(FLOW_COUNTER *pFlowCounter)
++{
++    NV_STATUS status;
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_MEM));
++    status = _flowcounterSubmitClear(pFlowCounter->pChannelOwner->pChannel);
++    rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
++
++    return status;
++}
++
++static NvBool
++_flowcounterWaitForNote(const volatile NvU32 *pWords)
++{
++    NvU32 i;
++
++    for (i = 0; i < FLOWCOUNTER_MAX_WAITS; i++)
++    {
++        if (DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _VALID, pWords))
++            return NV_TRUE;
++        osDelayUs(FLOWCOUNTER_WAIT_US);
++    }
++
++    return NV_FALSE;
++}
++
++static NvU32
++_flowcounterGetProcess(const FLOW_COUNTER *pFlowCounter, const INST_BLOCK_DESC *pInstance)
++{
++    OBJGPU        *pGpu = pFlowCounter->pGpu;
++    KernelChannel *pKernelChannel;
++
++    if (kfifoConvertInstToKernelChannel_HAL(pGpu, GPU_GET_KERNEL_FIFO(pGpu), pInstance,
++                                            &pKernelChannel) != NV_OK)
++    {
++        return 0;
++    }
++
++    return pKernelChannel->ProcessID;
++}
++
++static void
++_flowcounterVisitNote
++(
++    FLOW_COUNTER       *pFlowCounter,
++    const NvU32        *pWords,
++    FLOW_COUNTER_VISIT  visit,
++    void               *pContext
++)
++{
++    INST_BLOCK_DESC instance = {0};
++
++    if (!FLD_TEST_DRF_MW(C365, _NOTIFY_BUF_ENTRY, _ADDR_TYPE, _GVA, pWords))
++        return;
++
++    instance.address  = ((NvU64)DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _INST_HI, pWords) << 32) |
++                        ((NvU64)DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _INST_LO, pWords) << 12);
++    instance.aperture = DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _INST_APERTURE, pWords);
++
++    // Notes of the same program mostly come one after another.
++    if ((instance.address != pFlowCounter->lastInstance.address) ||
++        (instance.aperture != pFlowCounter->lastInstance.aperture))
++    {
++        pFlowCounter->lastInstance  = instance;
++        pFlowCounter->lastProcessId = _flowcounterGetProcess(pFlowCounter, &instance);
++    }
++
++    if (pFlowCounter->lastProcessId != 0)
++    {
++        visit(pFlowCounter->lastProcessId,
++              ((NvU64)DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _ADDR_HI, pWords) << 32) |
++              DRF_VAL_MW(C365, _NOTIFY_BUF_ENTRY, _ADDR_LO, pWords),
++              FLOWCOUNTER_AREA_SIZE, pContext);
++    }
++}
++
++NV_STATUS
++flowcounterTake(FLOW_COUNTER *pFlowCounter, FLOW_COUNTER_VISIT visit, void *pContext)
++{
++    NVC365_CTRL_ACCESS_CNTR_BUFFER_READ_GET_PARAMS   getParams   = {0};
++    NVC365_CTRL_ACCESS_CNTR_BUFFER_READ_PUT_PARAMS   putParams   = {0};
++    NVC365_CTRL_ACCESS_CNTR_BUFFER_WRITE_GET_PARAMS  writeParams = {0};
++    NvU32                                            get;
++    NvU32                                            put;
++
++    // The channel can have gone since, and its memory be in use by another one.
++    portMemSet(&pFlowCounter->lastInstance, 0, sizeof(pFlowCounter->lastInstance));
++    pFlowCounter->lastProcessId = 0;
++
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
++        _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_READ_GET,
++                            &getParams, sizeof(getParams)));
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
++        _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_READ_PUT,
++                            &putParams, sizeof(putParams)));
++
++    get = getParams.accessCntrBufferGetOffset;
++    put = putParams.accessCntrBufferPutOffset;
++    NV_CHECK_OR_RETURN(LEVEL_ERROR,
++        (get < pFlowCounter->bufferNotes) && (put < pFlowCounter->bufferNotes),
++        NV_ERR_INVALID_STATE);
++
++    while (get != put)
++    {
++        volatile NvU32 *pSlot = (volatile NvU32 *)pFlowCounter->pBuffer +
++                                get * FLOWCOUNTER_NOTE_WORDS;
++        NvU32           words[FLOWCOUNTER_NOTE_WORDS];
++        NvU32           i;
++
++        if (!_flowcounterWaitForNote(pSlot))
++            break;
++
++        // The rest of the note is only complete once it is marked as valid.
++        portAtomicMemoryFenceFull();
++        for (i = 0; i < FLOWCOUNTER_NOTE_WORDS; i++)
++        {
++            words[i] = pSlot[i];
++            pSlot[i] = 0;
++        }
++        _flowcounterVisitNote(pFlowCounter, words, visit, pContext);
++
++        get = (get + 1) % pFlowCounter->bufferNotes;
++    }
++    portAtomicMemoryFenceFull();
++
++    writeParams.accessCntrBufferGetValue = get;
++    NV_CHECK_OK_OR_RETURN(LEVEL_ERROR,
++        _flowcounterControl(pFlowCounter, NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_WRITE_GET,
++                            &writeParams, sizeof(writeParams)));
++
++    return _flowcounterClear(pFlowCounter);
++}
+diff --git a/src/nvidia/src/kernel/mem_mgr/video_mem.c b/src/nvidia/src/kernel/mem_mgr/video_mem.c
+index 87e0f60..4057269 100644
+--- a/src/nvidia/src/kernel/mem_mgr/video_mem.c
++++ b/src/nvidia/src/kernel/mem_mgr/video_mem.c
+@@ -34,6 +34,7 @@
+ #include "kernel/gpu/rc/kernel_rc.h"
+ #include "diagnostics/gpu_acct.h"
+ #include "gpu/device/device.h"
++#include "kernel/gpu/mem_mgr/flow_memory.h"
+ #include "gpu/bus/third_party_p2p.h"
+ #include "gpu/bus/kern_bus.h"
+ 
+@@ -708,6 +709,13 @@ vidmemConstruct_IMPL
+     // Get the allocation from PMA if enabled.
+     if (bIsPmaAlloc)
+     {
++        if ((pCallContext->secInfo.privLevel < RS_PRIV_LEVEL_KERNEL) &&
++            !flowmemMayTake(pGpu, pAllocData->size))
++        {
++            rmStatus = NV_ERR_NO_MEMORY;
++            goto done;
++        }
++
+         pAllocRequest->pGpu = pGpu;
+         rmStatus = _vidmemPmaAllocate(vidmemGetHeap(pGpu, pDevice, NV_FALSE, NV_FALSE), pAllocRequest);
+         if (NV_OK != rmStatus)
+diff --git a/src/nvidia/src/kernel/mem_mgr/virtual_mem.c b/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
+index 43f36a3..bc31ce8 100644
+--- a/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
++++ b/src/nvidia/src/kernel/mem_mgr/virtual_mem.c
+@@ -1084,6 +1084,74 @@ _virtmemFreeKernelMapping
+     }
+ }
+ 
++/*!
++ * @brief Should a mapping get the page kind of the virtual memory?
++ *
++ * When the Vulkan driver brings memory back from system memory, it asks for the kind
++ * of the physical memory, which is compressible, even if nothing is compressed. The
++ * GPU then looks up the compression state for each read, and reads that are far apart
++ * become several times slower. So keep the kind that the virtual memory had before,
++ * unless the Vulkan driver had asked for compression.
++ */
++static NvBool
++_virtmemUsesVirtualKind
++(
++    OBJGPU            *pGpu,
++    MEMORY_DESCRIPTOR *pVirtualMemDesc,
++    MEMORY_DESCRIPTOR *pPhysicalMemDesc,
++    NV_ADDRESS_SPACE   addressSpace,
++    NvU64              length,
++    NvU32              flags
++)
++{
++    const NvBool   bAsked         = FLD_TEST_DRF(OS46, _FLAGS, _PAGE_KIND, _VIRTUAL, flags);
++    MemoryManager *pMemoryManager = GPU_GET_MEMORY_MANAGER(pGpu);
++    NvU32          uncompressedKind;
++
++    // Virtual memory with several mappings has no single kind to go back to.
++    if (FLD_TEST_DRF(OS46, _FLAGS, _PAGE_KIND_OVERRIDE, _YES, flags) ||
++        !memdescGetFlag(pVirtualMemDesc, MEMDESC_FLAGS_SET_KIND) ||
++        (length != memdescGetSize(pVirtualMemDesc)))
++    {
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAPPED_UNCOMPRESSED, NV_FALSE);
++        return bAsked;
++    }
++
++    if (FLD_TEST_DRF(OS46, _FLAGS, _ENABLE_FORCE_COMPRESSED_MAP, _TRUE, flags))
++    {
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAP_FORCE_COMPRESSED_MAP, NV_TRUE);
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAPPED_UNCOMPRESSED, NV_FALSE);
++        return bAsked;
++    }
++
++    if (bAsked)
++    {
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAP_FORCE_COMPRESSED_MAP, NV_FALSE);
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAPPED_UNCOMPRESSED, NV_TRUE);
++        return NV_TRUE;
++    }
++
++    if (addressSpace == ADDR_SYSMEM)
++    {
++        memdescSetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAPPED_UNCOMPRESSED,
++                       !memdescGetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAP_FORCE_COMPRESSED_MAP));
++        return NV_FALSE;
++    }
++
++    if ((addressSpace != ADDR_FBMEM) ||
++        !memdescGetFlag(pVirtualMemDesc, MEMDESC_FLAGS_MAPPED_UNCOMPRESSED) ||
++        !memmgrIsKindCompressible(pMemoryManager, memdescGetPteKind(pPhysicalMemDesc)))
++    {
++        return NV_FALSE;
++    }
++
++    // The kinds may differ in nothing but the compression.
++    uncompressedKind = memmgrGetUncompressedKind_HAL(pGpu, pMemoryManager,
++                                                     memdescGetPteKind(pPhysicalMemDesc), NV_FALSE);
++
++    return memdescGetPteKind(pVirtualMemDesc) == uncompressedKind;
++}
++
+ /*!
+  * @brief Map an object into a VirtualMemory object
+  */
+@@ -1237,7 +1305,7 @@ virtmemMapTo_IMPL
+         bSetPteKind = NV_TRUE;
+     }
+ 
+-    if (FLD_TEST_DRF(OS46, _FLAGS, _PAGE_KIND, _VIRTUAL, flags))
++    if (_virtmemUsesVirtualKind(pGpu, pMemory->pMemDesc, pSrcMemDesc, tgtAddressSpace, length, flags))
+     {
+         NV_ASSERT(memdescGetFlag(pMemory->pMemDesc, MEMDESC_FLAGS_SET_KIND));
+         pteKind = memdescGetPteKind(pMemory->pMemDesc);
+diff --git a/src/nvidia/src/kernel/rmapi/nv_gpu_ops.c b/src/nvidia/src/kernel/rmapi/nv_gpu_ops.c
+index 5c217c4..236eb6d 100644
+--- a/src/nvidia/src/kernel/rmapi/nv_gpu_ops.c
++++ b/src/nvidia/src/kernel/rmapi/nv_gpu_ops.c
+@@ -129,6 +129,7 @@
+ #include <gpu/rpc/objrpc.h>
+ #include <gpu/uvm/uvm.h>
+ #include <os/os.h>
++#include "kernel/gpu/uvm/flow_counter.h"
+ #include <resserv/rs_client.h>
+ #include <rmapi/client.h>
+ #include <rmapi/nv_gpu_ops.h>
+@@ -9671,6 +9672,20 @@ cleanup:
+     return status;
+ }
+ 
++static NV_STATUS getGpuOfDevice(struct gpuDevice *device, OBJGPU **ppGpu)
++{
++    NV_STATUS status;
++
++    // CliSetGpuContext expects the API lock.
++    status = rmapiLockAcquire(RMAPI_LOCK_FLAGS_READ, RM_LOCK_MODULES_GPU_OPS);
++    if (status != NV_OK)
++        return status;
++    status = CliSetGpuContext(device->session->handle, device->handle, ppGpu, NULL);
++    rmapiLockRelease();
++
++    return status;
++}
++
+ NV_STATUS nvGpuOpsInitAccessCntrInfo(struct gpuDevice *device,
+                                      gpuAccessCntrInfo *pAccessCntrInfo,
+                                      NvU32 accessCntrIndex)
+@@ -9684,15 +9699,12 @@ NV_STATUS nvGpuOpsInitAccessCntrInfo(struct gpuDevice *device,
+     RM_API *pRmApi = rmapiGetInterface(RMAPI_EXTERNAL_KERNEL);
+     OBJGPU *pGpu = NULL;
+ 
+-    // TODO: Acquired because CliSetGpuContext expects RMAPI lock. Necessary?
+-    status = rmapiLockAcquire(RMAPI_LOCK_FLAGS_READ, RM_LOCK_MODULES_GPU_OPS);
+-    if (status != NV_OK)
+-        return status;
+-    status = CliSetGpuContext(session->handle, device->handle, &pGpu, NULL);
+-    rmapiLockRelease();
++    status = getGpuOfDevice(device, &pGpu);
+     if (status != NV_OK)
+         return status;
+ 
++    RmPauseFlowCounter(pGpu);
++
+     accessCntrBufferAllocParams.accessCounterIndex = accessCntrIndex;
+     pAccessCntrInfo->accessCntrBufferHandle = NV01_NULL_OBJECT;
+     status = pRmApi->Alloc(pRmApi,
+@@ -9743,6 +9755,8 @@ NV_STATUS nvGpuOpsInitAccessCntrInfo(struct gpuDevice *device,
+     pAccessCntrInfo->pHubIntrEnClear       = (NvU32*)(NvUPtr)registermappings.pHubIntrEnClear;
+     pAccessCntrInfo->accessCounterMask     = registermappings.accessCntrMask;
+ 
++    RmResumeFlowCounter(pGpu);
++
+     return NV_OK;
+ 
+ cleanup_access_ctr_buffer:
+@@ -9753,6 +9767,7 @@ cleanup_access_ctr_buffer:
+ cleanup:
+     pAccessCntrInfo->accessCntrBufferHandle = 0;
+     pAccessCntrInfo->bufferAddress = 0;
++    RmResumeFlowCounter(pGpu);
+     return status;
+ }
+ 
+@@ -9791,6 +9806,7 @@ NV_STATUS nvGpuOpsEnableAccessCntr(struct gpuDevice *device,
+     NVC365_CTRL_ACCESS_CNTR_BUFFER_ENABLE_PARAMS enableParams = { 0 };
+     struct gpuSession *session = device->session;
+     RM_API *pRmApi = rmapiGetInterface(RMAPI_EXTERNAL_KERNEL);
++    OBJGPU *pGpu = NULL;
+ 
+     status = getAccessCounterGranularityValue(pAccessCntrConfig->granularity, &setConfigParams.mimcGranularity);
+     if (status != NV_OK)
+@@ -9809,6 +9825,11 @@ NV_STATUS nvGpuOpsEnableAccessCntr(struct gpuDevice *device,
+     // on Hopper+ GPUs and not used on pre-Hopper GPUs.
+     setConfigParams.momcLimit = NVC365_CTRL_ACCESS_COUNTER_USE_LIMIT_NONE;
+ 
++    status = getGpuOfDevice(device, &pGpu);
++    if (status != NV_OK)
++        return status;
++    RmPauseFlowCounter(pGpu);
++
+     setConfigParams.threshold = pAccessCntrConfig->threshold;
+     setConfigParams.cmd = NVC365_CTRL_ACCESS_COUNTER_SET_MIMC_GRANULARITY |
+                           NVC365_CTRL_ACCESS_COUNTER_SET_MOMC_GRANULARITY |
+@@ -9823,7 +9844,7 @@ NV_STATUS nvGpuOpsEnableAccessCntr(struct gpuDevice *device,
+                              &setConfigParams,
+                              sizeof(setConfigParams));
+     if (status != NV_OK)
+-        return status;
++        goto done;
+ 
+     enableParams.intrOwnership = NVC365_CTRL_ACCESS_COUNTER_INTERRUPT_OWNERSHIP_NOT_RM;
+     enableParams.enable        = NV_TRUE;
+@@ -9834,6 +9855,10 @@ NV_STATUS nvGpuOpsEnableAccessCntr(struct gpuDevice *device,
+                              NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_ENABLE,
+                              &enableParams,
+                              sizeof(enableParams));
++
++done:
++    if (status != NV_OK)
++        RmResumeFlowCounter(pGpu);
+     return status;
+ }
+ 
+@@ -9842,25 +9867,42 @@ NV_STATUS nvGpuOpsDisableAccessCntr(struct gpuDevice *device,
+ {
+     RM_API *pRmApi = rmapiGetInterface(RMAPI_EXTERNAL_KERNEL);
+     NVC365_CTRL_ACCESS_CNTR_BUFFER_ENABLE_PARAMS enableParams = { 0 };
++    OBJGPU *pGpu = NULL;
++    NV_STATUS status;
+ 
+     enableParams.intrOwnership = NVC365_CTRL_ACCESS_COUNTER_INTERRUPT_OWNERSHIP_RM;
+     enableParams.enable        = NV_FALSE;
+-    return pRmApi->Control(pRmApi,
+-                           device->session->handle,
+-                           pAccessCntrInfo->accessCntrBufferHandle,
+-                           NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_ENABLE,
+-                           &enableParams,
+-                           sizeof(enableParams));
++    status = pRmApi->Control(pRmApi,
++                             device->session->handle,
++                             pAccessCntrInfo->accessCntrBufferHandle,
++                             NVC365_CTRL_CMD_ACCESS_CNTR_BUFFER_ENABLE,
++                             &enableParams,
++                             sizeof(enableParams));
++
++    if (getGpuOfDevice(device, &pGpu) == NV_OK)
++        RmResumeFlowCounter(pGpu);
++
++    return status;
+ }
+ 
+ NV_STATUS nvGpuOpsDestroyAccessCntrInfo(struct gpuDevice *device,
+                                         gpuAccessCntrInfo *pAccessCntrInfo)
+ {
++    OBJGPU *pGpu = NULL;
++    NV_STATUS status = getGpuOfDevice(device, &pGpu);
++
++    if (status == NV_OK)
++        RmPauseFlowCounter(pGpu);
++
+     gpuDeviceUnmapCpuFreeHandle(device,
+                                 pAccessCntrInfo->accessCntrBufferHandle,
+                                 pAccessCntrInfo->bufferAddress,
+                                 0);
+     portMemSet(pAccessCntrInfo, 0, sizeof(gpuAccessCntrInfo));
++
++    if (status == NV_OK)
++        RmResumeFlowCounter(pGpu);
++
+     return NV_OK;
+ }
+ 
 diff --git a/src/nvidia/srcs.mk b/src/nvidia/srcs.mk
-index 62b4048..5f06328 100644
+index 62b4048..98e65e7 100644
 --- a/src/nvidia/srcs.mk
 +++ b/src/nvidia/srcs.mk
 @@ -606,8 +606,10 @@ SRCS += src/kernel/gpu/gr/arch/maxwell/kgraphics_gm200.c
@@ -1927,3 +4443,19 @@ index 62b4048..5f06328 100644
  SRCS += src/kernel/gpu/gr/kernel_graphics_manager.c
  SRCS += src/kernel/gpu/gr/kernel_graphics_object.c
  SRCS += src/kernel/gpu/gr/kernel_sm_debugger_session.c
+@@ -713,6 +715,7 @@ SRCS += src/kernel/gpu/mem_mgr/dma.c
+ SRCS += src/kernel/gpu/mem_mgr/fbsr.c
+ SRCS += src/kernel/gpu/mem_mgr/heap.c
+ SRCS += src/kernel/gpu/mem_mgr/mem_ctrl.c
++SRCS += src/kernel/gpu/mem_mgr/flow_memory.c
+ SRCS += src/kernel/gpu/mem_mgr/mem_desc.c
+ SRCS += src/kernel/gpu/mem_mgr/mem_mapper.c
+ SRCS += src/kernel/gpu/mem_mgr/mem_mgr.c
+@@ -887,6 +890,7 @@ SRCS += src/kernel/gpu/uvm/access_cntr_buffer_ctrl.c
+ SRCS += src/kernel/gpu/uvm/arch/blackwell/uvm_gb100.c
+ SRCS += src/kernel/gpu/uvm/arch/turing/uvm_tu102.c
+ SRCS += src/kernel/gpu/uvm/arch/volta/uvm_gv100.c
++SRCS += src/kernel/gpu/uvm/flow_counter.c
+ SRCS += src/kernel/gpu/uvm/uvm.c
+ SRCS += src/kernel/gpu/vbios/arch/turing/kern_vbios_tu102.c
+ SRCS += src/kernel/gpu/vbios/kern_vbios.c

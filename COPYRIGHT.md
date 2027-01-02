@@ -12,7 +12,9 @@ Except as otherwise noted below or in individual files, this project is licensed
 
 Its code is derived from [scx_flow](https://github.com/galpt/scx_flow_new), which is under the same license. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd), which is under the same license as well.
 
-The patches in `patches/nvidia` change files of the [NVIDIA Linux open GPU kernel modules](https://github.com/NVIDIA/open-gpu-kernel-modules), and contain lines of them. These files are Copyright (c) 1997-2026 NVIDIA CORPORATION & AFFILIATES, and licensed under the MIT License ([LICENSE-MIT](LICENSE-MIT) or https://opensource.org/license/mit). The changes leave their notices in place. The files that the patches add are part of flow, and say so in their first lines.
+The layer in `vram` is derived from the multi-gen LRU of [Linux](https://www.kernel.org), by Yu Zhao and others, which is under the GNU General Public License, version 2, as well. The headers of [Vulkan](https://github.com/KhronosGroup/Vulkan-Headers) in `vram/include` are Copyright 2014-2026 The Khronos Group Inc., and one of them also Copyright 2015-2023 Valve Corporation and LunarG, Inc. They are offered under the Apache License 2.0 or the MIT License, and this project uses them under the MIT License.
+
+The patches in `patches/nvidia` change files of the [NVIDIA Linux open GPU kernel modules](https://github.com/NVIDIA/open-gpu-kernel-modules), and contain lines of them. These files are Copyright (c) 1997-2026 NVIDIA CORPORATION & AFFILIATES, and licensed under the MIT License ([LICENSE-MIT](LICENSE-MIT) or https://opensource.org/license/mit). The changes leave their notices in place. The files that the patches add are part of flow, and say so in their first lines. Those in `kernel-open` are under the MIT License, like the files around them.
 
 The patches in `patches/nvidia/fixes` correct errors of these files and contain nothing of flow. Each patch names its author. They are under the MIT License as well.
 
