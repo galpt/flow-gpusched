@@ -42,19 +42,7 @@ SPDX-FileCopyrightText = [
 SPDX-License-Identifier = "MIT"
 precedence = "override"
 
-# Headers of Vulkan, as they were published. They can be used under either of two
-# licenses, and this project chose the MIT License.
 [[annotations]]
-path = "vram/include/**"
-SPDX-FileCopyrightText = [
-    "Copyright 2014-2026 The Khronos Group Inc.",
-    "Copyright 2015-2023 Valve Corporation",
-    "Copyright 2015-2023 LunarG, Inc.",
-]
-SPDX-License-Identifier = "MIT"
-precedence = "override"
-
-[[annotations]]
-path = ["README*.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "COPYRIGHT.md", "REUSE.toml", "patches/nvidia/SHA256SUMS", "vram/flow_vram.json.in", ".github/**"]
+path = ["README*.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "COPYRIGHT.md", "REUSE.toml", "patches/nvidia/SHA256SUMS", ".github/**"]
 SPDX-FileCopyrightText = "Copyright (c) 2026 Galih Tama <galpt@v.recipes>"
 SPDX-License-Identifier = "GPL-2.0-only"

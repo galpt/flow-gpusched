@@ -14,8 +14,6 @@ By default, programs get the graphics card in turns or in the order in which the
 
 Programs are scored by how latency-critical they are. A program that draws briefly and often, such as a desktop, a video player, or a light game, gets its turn sooner than one that keeps the card busy.
 
-On NVIDIA graphics cards, flow also manages the video memory. When a game needs more of it than the card has, flow keeps what the game uses there, and moves what it does not use to the memory of the computer. It decides this with the logic of the [multi-gen LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html) (MGLRU) of Linux. See [Video memory](#video-memory).
-
 > [!NOTE]
 > The patches were tested on **two graphics cards** of one laptop, a GeForce RTX 3050 Laptop GPU and an AMD Radeon 680M. What was tested is described in [Verification](#verification).
 
@@ -32,14 +30,13 @@ On NVIDIA graphics cards, flow also manages the video memory. When a game needs 
   - [Driver updates](#driver-updates)
   - [Kernel updates](#kernel-updates)
   - [Turning flow off](#turning-flow-off)
+  - [Test version with video memory management](#test-version-with-video-memory-management)
 - [Design](#design)
   - [NVIDIA driver](#nvidia-driver)
-  - [Video memory](#video-memory)
   - [GPU scheduler of Linux](#gpu-scheduler-of-linux)
   - [How the kernel is patched](#how-the-kernel-is-patched)
 - [Verification](#verification)
 - [Limitations](#limitations)
-- [Disclaimer](#disclaimer)
 - [See also](#see-also)
 - [License](#license)
 
@@ -66,17 +63,6 @@ The two tables cannot be compared with each other. The AMD chip is slower than t
 
 The gain has a price, as the heavy programs together drew less while the light one got its pictures sooner. Next to the light program, the one with 12 ms per picture drew 44 instead of 50 pictures per second on the AMD chip.
 
-The next table shows the pictures per second of a program that acts like a game, on the NVIDIA card with its 4 GB of video memory. The program went from place to place, and used another part of its memory in each.
-
-| Memory of the program | In use at a time | Limit | Flow | Default |
-|---|---|---|---|---|
-| 4.6 GB | 1.3 GB | 120 per second | 104 | 58 |
-| 5.2 GB | 2.4 GB | 60 per second | 33 | 29 |
-| 4.7 GB | All of it | None | 20 | 21 |
-| 3.0 GB | All of it | None | 52 | 52 |
-
-This gain has a price as well. In the first one or two seconds at a new place, flow brings back what is needed there, and some pictures take longer. In the first row, 86 pictures per minute took longer than 25 ms with flow, and 29 without it. In the second row, 92 pictures per minute took longer than 50 ms with flow, and none without it.
-
 ## Requirements
 
 The script works on x86-64 computers. Each part of the project has its own requirements, and either one can be used without the other.
@@ -93,12 +79,6 @@ For the NVIDIA driver:
 | Ubuntu 24.04 and 26.04 | `nvidia-dkms-620-open` |
 
 CachyOS also offers drivers that are already built for its kernels, in packages such as `linux-cachyos-nvidia-open`. The package `nvidia-open` of Arch Linux is of the same kind. Flow cannot be added to those. The script therefore replaces them with `nvidia-open-dkms`, which builds the same version of the driver on the computer, and with the headers of the kernels. It asks before it does so, and puts the ready-built driver back if something fails. Debian 13 is not supported, since its driver is an older version.
-
-The management of the video memory comes with the NVIDIA part, and needs more than the rest of it:
-
-- A GeForce RTX 30 series graphics card or newer, as older ones do not tell flow which memory they use. On those, flow only schedules.
-- A 64-bit game that uses Vulkan, and lets the driver move its memory. This includes Windows games that run through DXVK or VKD3D-Proton, as they do in Proton.
-- A C compiler and `make`, which the driver package needs as well
 
 For the GPU scheduler of Linux:
 
@@ -136,10 +116,9 @@ This works without root access, and changes nothing. The output on a computer wh
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r3, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r3
-Video memory:      managed by the layer of flow 5.3.19-r3
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -210,11 +189,16 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 
 If the initramfs of the computer contains the NVIDIA driver, it has to be built again afterwards. Deleting the file turns flow on again. Distributions that set `NVreg_RegistryDwords` themselves need the setting added to theirs, separated by a semicolon.
 
-The management of the video memory can be turned off for a single program with the environment variable `DISABLE_FLOW_VRAM=1`. In the launch options of a game in Steam, this is:
+### Test version with video memory management
+
+The branch [`smarter-vram-management`](https://github.com/galpt/flow-gpusched/tree/smarter-vram-management) also manages the video memory of NVIDIA graphics cards, for games that need more of it than the card has. It is not part of the main branch yet, since it has only been measured with one game, in which it gained little. Its readme describes how it works and what was measured.
 
 ```sh
-DISABLE_FLOW_VRAM=1 %command%
+git switch smarter-vram-management
+sudo ./flow-gpusched.sh install
 ```
+
+The way back is the same with `git switch main`. Each change takes effect with the next restart of the computer.
 
 ## Design
 
@@ -231,40 +215,6 @@ The firmware of the card still picks the next group by itself. About every 10 ms
 A group whose program chose its own settings is left alone.
 
 A program that was interrupted in the middle of a picture is shut down by the graphics card if the computer is suspended at that moment. This also happens with the original driver when a program asks for such interruptions itself. Before a suspend, flow therefore waits until the card has finished the pictures it was asked for, for a second at most.
-
-### Video memory
-
-When the video memory is full, the original driver puts new memory of a game into the memory of the computer, and leaves it there. The card reads it over the much slower PCI Express bus, even while memory that the game does not use fills the video memory.
-
-Flow consists of two halves here:
-
-- **The driver** lets the graphics card count which memory it uses, and offers the result to each program in `/proc/driver/nvidia/gpus/*/flow_memory`. A program only sees its own memory there. The driver also moves memory in less time, and gives memory that comes back the same page kind as before. Without that, reading it was up to six times slower.
-- **The layer** is a library that Vulkan loads into each program, as it does with MangoHud. It reads the list of the driver about every 0.6 seconds, decides what should be in the video memory, and asks the driver for it with the priorities of `VK_EXT_pageable_device_local_memory`. It does nothing in programs that do not use this extension, on other graphics cards, and with other drivers.
-
-The decisions are those of MGLRU in Linux 7.3. Memory is in up to four generations by when it was last used, and the oldest one leaves first. Tiers, a PID controller, and the distance until memory is used again protect what would only come back soon. Memory that was used within the last second never leaves.
-
-Video memory differs from the memory that MGLRU was made for, so flow differs from it in these points:
-
-| | MGLRU | Flow |
-|---|---|---|
-| Unit | Pages of 4 KB or larger folios | Whole allocations of a game, counted in pages of 64 KB |
-| Source of what was used | The page tables | The access counters of the graphics card, for each 2 MB |
-| Used memory | Any access counts | More than a quarter of an allocation in the last second |
-| Types | Anonymous and file | What the card writes to, such as render targets, and what was loaded, such as textures |
-| Neighbours of used memory | Are looked at as well | Are not looked at |
-| Groups | One for each memory cgroup | One for each game |
-| Ageing | When memory is short, or on request | Every 1.2 seconds |
-| When all memory is in use | A program is killed | Nothing is moved |
-| Eviction | By the kernel itself | By the driver, which flow can only ask |
-
-What is not in MGLRU at all follows from the last point, and from the time that a move takes:
-
-- One allocation is moved at a time, with a pause after it, and at most 256 MB are on their way. Smaller ones come first.
-- An allocation that came back stays for 3 seconds at least, and for longer each time it has to come back again.
-- An allocation that the driver did not take is left alone for 30 seconds, and for longer each time.
-- The priorities that a game chose are kept. Memory with a higher one never leaves for memory with a lower one.
-- 96 MB of the video memory stay free for the driver itself.
-- Memory that the CPU can write to, or that several programs share, is not moved.
 
 ### GPU scheduler of Linux
 
@@ -283,9 +233,7 @@ The drivers `xe` and `nouveau` use a scheduler of their own for each program, so
 
 ### How the kernel is patched
 
-`patches/nvidia` has a patch for each supported version of the driver. In these patches, flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver. For the video memory, `flow_counter.c` reads the access counters, `flow_memory.c` keeps the list, and `nv-flow-pages.c` has memory ready for moves.
-
-`vram` has the layer. MGLRU is in `flow_lru.c`, where the functions have the names of their originals, `flow_vram.c` decides what is moved, and `layer.c` is the connection to Vulkan. The script builds it, and puts it into `/usr/local/lib/flow-gpusched`. The file `/etc/vulkan/implicit_layer.d/flow_vram.json` tells Vulkan about it.
+`patches/nvidia` has a patch for each supported version of the driver. In these patches, flow is in its own files, `flow_calc.h` for the formulas, `flow_policy.c` for the decisions, and `kernel_graphics_flow.c` for the connection to the driver.
 
 `patches/nvidia/fixes` has fixes for errors of the driver itself that NVIDIA has not released yet. The errors appear mostly in games, and when the memory of the card is almost full, and users of many graphics cards [reported them to NVIDIA](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540). For 620.85.02, there are four fixes:
 
@@ -327,40 +275,22 @@ The fix for freezes was checked with the test of its author, which runs the code
 
 With flow 5.3.19-r2 in the GPU scheduler of Linux, the laptop slept and woke up normally four times out of four while programs of 4, 12, and 100 ms per picture kept the AMD chip fully busy. The programs continued afterwards, and the waits were the same. With the release before it, 5.3.19-r1, the laptop did not wake up from the same test, neither with flow nor with the default policy of the patched scheduler, `gpu_sched.sched_policy=1`. The scheduler without the patch has not been tested in this way. In the virtual machines, jobs reached the simulated card while it was switched off without this change, and none did with it.
 
-The management of the video memory was checked on the GeForce RTX 3050 Laptop GPU, with the program in the last table of the comparison, and with the game inZOI. Another program took a part of the video memory there, so that the game did not fit. In four minutes, with a test version from shortly before the release, the game drew 44.0 pictures per second with flow and 42.9 without it, and 7 pictures took longer than 60 ms with flow and one without it. inZOI uses most of its memory all the time, so flow has little to move there. The layer was also loaded inside the containers of the Steam Linux Runtime 3 and 4, in which Proton runs games. It passed simulations of games on a computer without a graphics card, in which moves failed at random.
-
 Hibernation, computers with several NVIDIA cards, programs that compute with CUDA, and other drivers than `amdgpu` have not been tested.
 
 ## Limitations
 
 - The patches have only been used with two graphics cards.
-- The management of the video memory helps if a game has memory that it does not use. If a game uses more than fits at the same time, flow does not help, and the game can be slightly slower than without it.
-- Some pictures take longer after a change of the place in a game, as shown in the [comparison](#comparison-with-the-default-behaviour).
-- The video memory of 32-bit games, of games that use OpenGL, and of programs installed with Flatpak is not managed.
 - The fixes in `patches/nvidia/fixes` cover the known causes of the errors above. Other causes are possible. An issue with the kernel log helps to find them.
 - The suspend of a computer whose AMD graphics card is busy has only been tested on one laptop. Without flow, or with 5.3.19-r1, it is safer to close games and other programs that draw a lot before a suspend.
 - Flow cannot shorten a step of a picture that the card does not interrupt. With the GPU scheduler of Linux, that is a whole job. Next to heavy programs, pictures of a light program can therefore still be late.
 - On an NVIDIA card, a program that has more than a second of work waiting when the computer is suspended can be shut down afterwards.
 - On an NVIDIA card, a program that allows interruptions for itself, without choosing its turns, can get the setting twice. In tests with programs that chose both, an earlier version made such programs hang when they were closed.
 
-## Disclaimer
-
-The goal of flow-gpusched is more performance through better software when the hardware is limited. Memory, storage, and graphics cards are expensive, and not everyone can buy a better computer to play a game smoothly.
-
-This is meant for the developers of games and of anti-cheat software in particular. The layer for the video memory is loaded into games, in the same way as MangoHud and other Vulkan layers. It looks at how much graphics memory a game allocates and which of it the card uses, and asks the driver to keep that in the video memory.
-
-- It does not read or change the contents of the memory of a game, its files, or its network traffic.
-- It does not change what a game draws, and gives a player no information and no advantage over others.
-- It does not hide. Its name is `VK_LAYER_FLOW_vram`, and all of its source is in this repository.
-
-Whether a game accepts Vulkan layers is up to its developers. A player who is unsure can [turn the layer off](#turning-flow-off) for a game. Developers with questions or concerns are welcome to [open an issue](https://github.com/galpt/flow-gpusched/issues/new/choose).
-
 ## See also
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), the CPU scheduler that flow comes from
 - [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag), flow as the CPU scheduler of a router
 - [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f), flow for the CPU and the graphics chip of a phone
-- [Multi-gen LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html) in the documentation of Linux
 - [NVIDIA Linux open GPU kernel module source](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - [DRM GPU scheduler](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler) in the documentation of Linux
 
@@ -369,11 +299,11 @@ Whether a game accepts Vulkan layers is up to its developers. A player who is un
 This project is distributed under two licenses, each for its own part:
 
 - The code of flow and everything else in this repository is under the GNU General Public License, version 2 only ([LICENSE-GPL](LICENSE-GPL)).
-- The lines of the NVIDIA driver in the patches, and the files and lines of the GPU scheduler of Linux, are under the MIT License ([LICENSE-MIT](LICENSE-MIT)). So are the headers of Vulkan in `vram/include`.
+- The lines of the NVIDIA driver in the patches, and the files and lines of the GPU scheduler of Linux, are under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
 
 The [SPDX](https://spdx.dev) license identifier of the patches is `GPL-2.0-only AND MIT`. A driver or a scheduler that was built with flow contains both parts, and has to be passed on under the GPL. See [COPYRIGHT.md](COPYRIGHT.md) for details.
 
-The GPL is the license of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), from which the code of flow is derived. The code for the video memory is derived from the multi-gen LRU of Linux, which is under the same license. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+The GPL is the license of [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), from which the code of flow is derived. The latency-criticality score has the shape of the one in [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
 
 Contributions are accepted under the same licenses as the part that they change. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute.
 

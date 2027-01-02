@@ -20,6 +20,8 @@
 readonly BACKENDS=(dkms akmods)
 readonly STORE=/usr/src/flow-gpusched
 readonly PATCHES=$HERE/patches/nvidia
+readonly LAYER_DIRECTORY=/usr/local/lib/flow-gpusched
+readonly LAYER_MANIFEST=/etc/vulkan/implicit_layer.d/flow_vram.json
 readonly RUNNING_FLOW=/proc/driver/nvidia/flow
 readonly RUNNING_DRIVER=/sys/module/nvidia/version
 
@@ -31,8 +33,6 @@ source "$HERE/lib/nvidia/dkms.sh"
 source "$HERE/lib/nvidia/akmods.sh"
 # shellcheck source=lib/nvidia/ready_built.sh
 source "$HERE/lib/nvidia/ready_built.sh"
-# shellcheck source=lib/nvidia/vram.sh
-source "$HERE/lib/nvidia/vram.sh"
 
 BACKEND=
 DRIVER_VERSION=
@@ -62,7 +62,7 @@ nvidia_find() {
     if [[ -n $BACKEND ]]; then mapfile -t KERNELS < <(backend kernels); else ready_find; fi
 }
 
-nvidia_applies() { [[ -n $DRIVER_VERSION || -n $(old_configurations) ]] || vram_is_left; }
+nvidia_applies() { [[ -n $DRIVER_VERSION || -n $(old_configurations) ]] || layer_is_left; }
 
 # A driver can also come ready-built, or from a package with a name of its own, as
 # on Debian. The files of the running kernel are gone if it was updated since the start.
@@ -119,6 +119,15 @@ package_advice() {
 
 remove_store() { rm -rf "${STORE:?}"; }
 
+# The version in the branch smarter-vram-management also installs a Vulkan layer, which
+# does nothing without the driver of that version.
+layer_is_left() { [[ -e $LAYER_MANIFEST || -e $LAYER_DIRECTORY ]]; }
+
+remove_layer() {
+    rm -f "$LAYER_MANIFEST"
+    rm -rf "${LAYER_DIRECTORY:?}"
+}
+
 # Fails if there was no ready-built driver before, or if it cannot be put back.
 put_ready_built_back() {
     ready_was_replaced && ready_put_back || return 1
@@ -128,8 +137,7 @@ put_ready_built_back() {
 
 nvidia_plan() {
     [[ -n $BACKEND ]] || ready_plan
-    [[ $(driver_state) == complete ]] || say "This builds the NVIDIA driver $DRIVER_VERSION again, with flow $FLOW_VERSION."
-    say "This installs a Vulkan layer that keeps what games use in the video memory."
+    say "This builds the NVIDIA driver $DRIVER_VERSION again, with flow $FLOW_VERSION."
 }
 
 nvidia_plan_removal() {
@@ -154,7 +162,6 @@ rebuild_all() {
 nvidia_take_back() {
     warn "Going back to the NVIDIA driver without flow."
     backend remove
-    vram_remove
     if put_ready_built_back; then :
     elif rebuild_all; then
         remove_store
@@ -167,20 +174,17 @@ nvidia_take_back() {
 
 nvidia_install() {
     local replaced=0
-    if [[ $(driver_state) == complete ]]; then
-        vram_build "$1" && vram_install "$1"
-        return
-    fi
     if [[ -z $BACKEND ]]; then
         ready_replace || return 1
         nvidia_find
         replaced=1
     fi
-    if ! { vram_build "$1" && backend prepare "$1"; }; then
+    if ! backend prepare "$1"; then
         [[ $replaced -eq 0 ]] || put_ready_built_back
         return 1
     fi
-    if backend set_up "$1" && rebuild_all && vram_install "$1" && [[ $(nvidia_state) == complete ]]; then
+    remove_layer
+    if backend set_up "$1" && rebuild_all && [[ $(nvidia_state) == complete ]]; then
         return 0
     fi
     nvidia_take_back
@@ -189,7 +193,7 @@ nvidia_install() {
 nvidia_uninstall() {
     [[ -n $BACKEND ]] && backend remove
     remove_configuration
-    vram_remove
+    remove_layer
     ! put_ready_built_back || return 0
     if [[ -n $(kernels_with_flow) ]]; then
         [[ -n $BACKEND ]] || { warn "The package that builds the driver is gone. Please reinstall the NVIDIA driver package."; return 1; }
@@ -282,8 +286,6 @@ show_verdict() {
         fi
         if [[ -z $(kernels_with_flow) ]]; then
             say "Flow was installed, but the driver does not contain it, because it was updated since or the installation was interrupted."
-        elif [[ $(driver_state) == complete ]]; then
-            say "The driver contains flow, but the layer for the video memory is missing, or from another version."
         elif [[ -n $BACKEND ]] && ! backend is_set_up; then
             say "The driver contains flow, but its package has been installed again since, so the next build would leave flow out."
         else
@@ -297,22 +299,10 @@ show_verdict() {
     esac
 }
 
-# complete: all of these kernels have this version of flow in their driver, and the layer
-#           for the video memory is there
+# complete: all of these kernels have this version of flow in their driver
 # partial:  something is there, but not all of it, or not this version
 # none:     nothing is there
 nvidia_state() {
-    local state
-    state=$(driver_state)
-    case $state in
-    complete) if vram_is_current; then echo complete; else echo partial; fi ;;
-    none) if vram_is_left; then echo partial; else echo none; fi ;;
-    *) echo "$state" ;;
-    esac
-}
-
-# The same for the driver alone
-driver_state() {
     local kernel total=0 current=0 any=0 set_up=0
     while read -r kernel; do
         total=$((total + 1))
@@ -324,14 +314,13 @@ driver_state() {
     done < <(kernels_to_cover)
     [[ -n $BACKEND ]] && backend is_set_up && set_up=1
 
-    if [[ $set_up -eq 1 && $total -gt 0 && $current -eq $total && -z $(ready_kernels_without_driver) ]]; then echo complete
-    elif [[ $set_up -eq 1 || $any -eq 1 || -n $(old_configurations) || -e $STORE ]] || ready_was_replaced; then echo partial
+    if [[ $set_up -eq 1 && $total -gt 0 && $current -eq $total && -z $(ready_kernels_without_driver) ]] && ! layer_is_left; then echo complete
+    elif [[ $set_up -eq 1 || $any -eq 1 || -n $(old_configurations) || -e $STORE ]] || layer_is_left || ready_was_replaced; then echo partial
     else echo none; fi
 }
 
 nvidia_show() {
     show_running
     show_installed
-    vram_show
     show_verdict
 }

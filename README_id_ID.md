@@ -14,8 +14,6 @@ Secara bawaan, program mendapat kartu grafis secara bergiliran atau sesuai uruta
 
 Setiap program diberi skor menurut seberapa kritis latensinya. Program yang menggambar sebentar dan sering, misalnya desktop, pemutar video, atau game ringan, mendapat gilirannya lebih cepat daripada program yang membuat kartu grafis terus sibuk.
 
-Di kartu grafis NVIDIA, flow juga mengelola memori video. Ketika sebuah game membutuhkan lebih banyak daripada yang dimiliki kartu, flow mempertahankan apa yang dipakai game di sana, dan memindahkan apa yang tidak dipakai ke memori komputer. Keputusannya diambil dengan logika [multi-gen LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html) (MGLRU) dari Linux. Lihat [Memori video](#memori-video).
-
 > [!NOTE]
 > Patch ini diuji pada **dua kartu grafis** di satu laptop, yaitu GeForce RTX 3050 Laptop GPU dan AMD Radeon 680M. Hal-hal yang diuji dijelaskan di [Verifikasi](#verifikasi).
 
@@ -32,14 +30,13 @@ Di kartu grafis NVIDIA, flow juga mengelola memori video. Ketika sebuah game mem
   - [Pembaruan driver](#pembaruan-driver)
   - [Pembaruan kernel](#pembaruan-kernel)
   - [Mematikan flow](#mematikan-flow)
+  - [Versi uji dengan pengelolaan memori video](#versi-uji-dengan-pengelolaan-memori-video)
 - [Rancangan](#rancangan)
   - [Driver NVIDIA](#driver-nvidia)
-  - [Memori video](#memori-video)
   - [Penjadwal GPU milik Linux](#penjadwal-gpu-milik-linux)
   - [Cara kernel di-patch](#cara-kernel-di-patch)
 - [Verifikasi](#verifikasi)
 - [Keterbatasan](#keterbatasan)
-- [Penafian](#penafian)
 - [Lihat juga](#lihat-juga)
 - [Lisensi](#lisensi)
 
@@ -66,17 +63,6 @@ Kedua tabel ini tidak bisa dibandingkan satu sama lain. Chip AMD lebih lambat da
 
 Keuntungan ini ada harganya, karena program-program berat secara keseluruhan menggambar lebih sedikit sementara program ringan mendapat gambarnya lebih cepat. Di samping program ringan, program dengan 12 ms per gambar menggambar 44 alih-alih 50 gambar per detik pada chip AMD.
 
-Tabel berikut menunjukkan jumlah gambar per detik dari sebuah program yang berperilaku seperti game, di kartu NVIDIA dengan memori video 4 GB. Program itu berpindah dari satu tempat ke tempat lain, dan memakai bagian memori yang berbeda di setiap tempat.
-
-| Memori program | Dipakai pada satu waktu | Batas | Flow | Bawaan |
-|---|---|---|---|---|
-| 4,6 GB | 1,3 GB | 120 per detik | 104 | 58 |
-| 5,2 GB | 2,4 GB | 60 per detik | 33 | 29 |
-| 4,7 GB | Semuanya | Tidak ada | 20 | 21 |
-| 3,0 GB | Semuanya | Tidak ada | 52 | 52 |
-
-Keuntungan ini juga ada harganya. Dalam satu atau dua detik pertama di tempat baru, flow mengembalikan apa yang dibutuhkan di sana, dan beberapa gambar memakan waktu lebih lama. Di baris pertama, 86 gambar per menit memakan waktu lebih dari 25 ms dengan flow, dan 29 tanpa flow. Di baris kedua, 92 gambar per menit memakan waktu lebih dari 50 ms dengan flow, dan tidak ada tanpa flow.
-
 ## Persyaratan
 
 Skrip ini bekerja di komputer x86-64. Setiap bagian proyek ini memiliki persyaratannya sendiri, dan salah satunya bisa dipakai tanpa yang lain.
@@ -93,12 +79,6 @@ Untuk driver NVIDIA:
 | Ubuntu 24.04 dan 26.04 | `nvidia-dkms-620-open` |
 
 CachyOS juga menawarkan driver yang sudah jadi untuk kernel-kernelnya, dalam paket seperti `linux-cachyos-nvidia-open`. Paket `nvidia-open` milik Arch Linux juga sejenis. Flow tidak bisa ditambahkan ke paket-paket itu. Karena itu, skrip menggantinya dengan `nvidia-open-dkms`, yang membangun driver versi yang sama di komputer, beserta header kernelnya. Skrip bertanya terlebih dahulu, dan mengembalikan driver siap pakai itu jika ada yang gagal. Debian 13 tidak didukung, karena driver-nya adalah versi yang lebih lama.
-
-Pengelolaan memori video disertakan dalam bagian NVIDIA, dan membutuhkan lebih banyak daripada bagian lainnya:
-
-- Kartu grafis seri GeForce RTX 30 atau yang lebih baru, karena kartu yang lebih lama tidak memberi tahu flow memori mana yang dipakainya. Di kartu itu, flow hanya melakukan penjadwalan.
-- Game 64-bit yang memakai Vulkan, dan mengizinkan driver memindahkan memorinya. Ini mencakup game Windows yang berjalan melalui DXVK atau VKD3D-Proton, seperti di Proton.
-- Kompiler C dan `make`, yang juga dibutuhkan oleh paket driver
 
 Untuk penjadwal GPU milik Linux:
 
@@ -136,10 +116,9 @@ Perintah ini berjalan tanpa akses root, dan tidak mengubah apa pun. Keluaran di 
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r3, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r3
-Video memory:      managed by the layer of flow 5.3.19-r3
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -210,11 +189,16 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 
 Jika initramfs komputer berisi driver NVIDIA, initramfs harus dibangun ulang sesudahnya. Menghapus berkas itu menyalakan flow kembali. Pada distribusi yang mengatur `NVreg_RegistryDwords` sendiri, pengaturan ini perlu ditambahkan ke pengaturan mereka, dipisahkan dengan titik koma.
 
-Pengelolaan memori video bisa dimatikan untuk satu program dengan variabel lingkungan `DISABLE_FLOW_VRAM=1`. Di opsi peluncuran sebuah game di Steam, penulisannya adalah:
+### Versi uji dengan pengelolaan memori video
+
+Branch [`smarter-vram-management`](https://github.com/galpt/flow-gpusched/blob/smarter-vram-management/README_id_ID.md) juga mengelola memori video kartu grafis NVIDIA, untuk game yang membutuhkan lebih banyak daripada yang dimiliki kartu. Branch ini belum menjadi bagian dari branch utama, karena baru diukur dengan satu game, yang hanya mendapat sedikit keuntungan. README-nya menjelaskan cara kerjanya dan apa yang diukur.
 
 ```sh
-DISABLE_FLOW_VRAM=1 %command%
+git switch smarter-vram-management
+sudo ./flow-gpusched.sh install
 ```
+
+Cara kembalinya sama, dengan `git switch main`. Setiap perubahan mulai berlaku setelah komputer dinyalakan ulang.
 
 ## Rancangan
 
@@ -231,40 +215,6 @@ Firmware kartu grafis tetap memilih sendiri kelompok berikutnya. Kira-kira setia
 Kelompok yang programnya memilih pengaturannya sendiri dibiarkan apa adanya.
 
 Program yang diinterupsi di tengah sebuah gambar dimatikan oleh kartu grafis jika komputer di-suspend pada saat itu. Hal ini juga terjadi dengan driver asli ketika sebuah program meminta sendiri interupsi semacam itu. Karena itu, sebelum suspend, flow menunggu sampai kartu grafis menyelesaikan gambar-gambar yang diminta, paling lama satu detik.
-
-### Memori video
-
-Ketika memori video penuh, driver asli menaruh memori baru sebuah game di memori komputer, dan membiarkannya di sana. Kartu grafis membacanya melalui bus PCI Express yang jauh lebih lambat, bahkan ketika memori video dipenuhi memori yang tidak dipakai game.
-
-Di sini, flow terdiri dari dua bagian:
-
-- **Driver** membuat kartu grafis menghitung memori mana yang dipakainya, dan menyediakan hasilnya untuk setiap program di `/proc/driver/nvidia/gpus/*/flow_memory`. Sebuah program hanya melihat memorinya sendiri di sana. Driver juga memindahkan memori dalam waktu lebih singkat, dan memberi memori yang kembali jenis halaman (*page kind*) yang sama seperti sebelumnya. Tanpa itu, membacanya sampai enam kali lebih lambat.
-- **Layer** adalah pustaka yang dimuat Vulkan ke setiap program, seperti halnya MangoHud. Layer membaca daftar dari driver kira-kira setiap 0,6 detik, menentukan apa yang seharusnya berada di memori video, dan memintanya kepada driver dengan prioritas dari `VK_EXT_pageable_device_local_memory`. Layer tidak melakukan apa pun di program yang tidak memakai ekstensi ini, di kartu grafis lain, dan dengan driver lain.
-
-Keputusannya adalah keputusan MGLRU di Linux 7.3. Memori berada di paling banyak empat generasi menurut kapan terakhir dipakai, dan generasi tertua keluar lebih dahulu. Tier, pengendali PID, dan jarak sampai memori dipakai lagi melindungi apa yang akan segera kembali. Memori yang dipakai dalam satu detik terakhir tidak pernah keluar.
-
-Memori video berbeda dari memori yang menjadi sasaran MGLRU, sehingga flow berbeda darinya dalam hal-hal ini:
-
-| | MGLRU | Flow |
-|---|---|---|
-| Satuan | Halaman 4 KB atau folio yang lebih besar | Alokasi utuh sebuah game, dihitung dalam halaman 64 KB |
-| Sumber tentang apa yang dipakai | Tabel halaman | Penghitung akses kartu grafis, untuk setiap 2 MB |
-| Memori yang dipakai | Setiap akses dihitung | Lebih dari seperempat alokasi dalam satu detik terakhir |
-| Jenis | Anonim dan berkas | Apa yang ditulis kartu grafis, seperti render target, dan apa yang dimuat, seperti tekstur |
-| Tetangga memori yang dipakai | Ikut diperiksa | Tidak diperiksa |
-| Kelompok | Satu untuk setiap cgroup memori | Satu untuk setiap game |
-| Penuaan | Ketika memori kurang, atau atas permintaan | Setiap 1,2 detik |
-| Ketika semua memori dipakai | Sebuah program dihentikan | Tidak ada yang dipindahkan |
-| Pengeluaran | Oleh kernel sendiri | Oleh driver, yang hanya bisa diminta oleh flow |
-
-Hal-hal yang sama sekali tidak ada di MGLRU berasal dari poin terakhir, dan dari waktu yang dibutuhkan sebuah pemindahan:
-
-- Satu alokasi dipindahkan dalam satu waktu, dengan jeda sesudahnya, dan paling banyak 256 MB sedang dalam perjalanan. Yang lebih kecil didahulukan.
-- Alokasi yang kembali tinggal selama setidaknya 3 detik, dan lebih lama setiap kali harus kembali lagi.
-- Alokasi yang tidak diambil oleh driver dibiarkan selama 30 detik, dan lebih lama setiap kali.
-- Prioritas yang dipilih game dipertahankan. Memori dengan prioritas lebih tinggi tidak pernah keluar demi memori dengan prioritas lebih rendah.
-- 96 MB dari memori video tetap kosong untuk driver itu sendiri.
-- Memori yang bisa ditulis oleh CPU, atau dipakai bersama oleh beberapa program, tidak dipindahkan.
 
 ### Penjadwal GPU milik Linux
 
@@ -283,9 +233,7 @@ Driver `xe` dan `nouveau` memakai penjadwal tersendiri untuk setiap program, seh
 
 ### Cara kernel di-patch
 
-`patches/nvidia` berisi satu patch untuk setiap versi driver yang didukung. Di dalam patch ini, flow berada di berkas-berkasnya sendiri, `flow_calc.h` untuk rumus, `flow_policy.c` untuk keputusan, dan `kernel_graphics_flow.c` untuk hubungannya dengan driver. Untuk memori video, `flow_counter.c` membaca penghitung akses, `flow_memory.c` menyimpan daftarnya, dan `nv-flow-pages.c` menyiapkan memori untuk pemindahan.
-
-`vram` berisi layer. MGLRU berada di `flow_lru.c`, di mana fungsi-fungsinya bernama sama dengan aslinya, `flow_vram.c` menentukan apa yang dipindahkan, dan `layer.c` adalah hubungannya dengan Vulkan. Skrip membangunnya, dan menaruhnya di `/usr/local/lib/flow-gpusched`. Berkas `/etc/vulkan/implicit_layer.d/flow_vram.json` memberitahukannya kepada Vulkan.
+`patches/nvidia` berisi satu patch untuk setiap versi driver yang didukung. Di dalam patch ini, flow berada di berkas-berkasnya sendiri, `flow_calc.h` untuk rumus, `flow_policy.c` untuk keputusan, dan `kernel_graphics_flow.c` untuk hubungannya dengan driver.
 
 `patches/nvidia/fixes` berisi perbaikan untuk kesalahan di driver itu sendiri yang belum dirilis oleh NVIDIA. Kesalahan ini terutama muncul di dalam game dan ketika memori kartu grafis hampir penuh, dan pengguna banyak kartu grafis [melaporkannya kepada NVIDIA](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540). Untuk 620.85.02, ada empat perbaikan:
 
@@ -327,40 +275,22 @@ Perbaikan untuk driver yang macet diperiksa dengan pengujian dari pembuatnya, ya
 
 Dengan flow 5.3.19-r2 di penjadwal GPU milik Linux, laptop tidur dan bangun secara normal empat kali dari empat percobaan ketika program-program dengan 4, 12, dan 100 ms per gambar membuat chip AMD sibuk sepenuhnya. Program-program itu tetap berjalan sesudahnya, dan waktu tunggunya tetap sama. Dengan rilis sebelumnya, 5.3.19-r1, laptop tidak bangun kembali dari pengujian yang sama, baik dengan flow maupun dengan kebijakan bawaan dari penjadwal yang sudah di-patch, `gpu_sched.sched_policy=1`. Penjadwal tanpa patch belum diuji dengan cara ini. Di mesin virtual, tanpa perubahan ini ada pekerjaan yang sampai ke kartu tiruan ketika kartu itu sudah dimatikan, dan dengan perubahan ini tidak ada.
 
-Pengelolaan memori video diperiksa di GeForce RTX 3050 Laptop GPU, dengan program di tabel terakhir pada perbandingan, dan dengan game inZOI. Program lain mengambil sebagian memori video di sana, sehingga game itu tidak muat. Dalam empat menit, dengan versi uji dari sesaat sebelum rilis, game itu menggambar 44,0 gambar per detik dengan flow dan 42,9 tanpa flow, dan 7 gambar memakan waktu lebih dari 60 ms dengan flow dan satu tanpa flow. inZOI memakai sebagian besar memorinya sepanjang waktu, sehingga hanya sedikit yang bisa dipindahkan oleh flow. Layer juga dimuat di dalam container Steam Linux Runtime 3 dan 4, tempat Proton menjalankan game. Layer pun lulus simulasi game di komputer tanpa kartu grafis, di mana pemindahan gagal secara acak.
-
 Hibernasi, komputer dengan beberapa kartu NVIDIA, program yang menghitung dengan CUDA, dan driver selain `amdgpu` belum diuji.
 
 ## Keterbatasan
 
 - Patch ini baru dipakai dengan dua kartu grafis.
-- Pengelolaan memori video membantu jika sebuah game memiliki memori yang tidak dipakainya. Jika game memakai lebih banyak daripada yang muat pada saat yang sama, flow tidak membantu, dan game itu bisa sedikit lebih lambat daripada tanpa flow.
-- Beberapa gambar memakan waktu lebih lama setelah perpindahan tempat di dalam game, seperti yang ditunjukkan di [perbandingan](#perbandingan-dengan-perilaku-bawaan).
-- Memori video dari game 32-bit, game yang memakai OpenGL, dan program yang dipasang dengan Flatpak tidak dikelola.
 - Perbaikan di `patches/nvidia/fixes` mencakup penyebab yang sudah diketahui dari kesalahan di atas. Penyebab lain mungkin ada. Issue yang disertai log kernel membantu menemukannya.
 - Suspend pada komputer yang kartu grafis AMD-nya sedang sibuk baru diuji di satu laptop. Tanpa flow, atau dengan 5.3.19-r1, lebih aman menutup game dan program lain yang banyak menggambar sebelum suspend.
 - Flow tidak bisa memendekkan satu langkah gambar yang tidak diinterupsi oleh kartu grafis. Pada penjadwal GPU milik Linux, langkah itu adalah satu pekerjaan utuh. Karena itu, di samping program yang berat, gambar dari program ringan tetap bisa terlambat.
 - Pada kartu NVIDIA, program yang memiliki lebih dari satu detik pekerjaan yang menunggu ketika komputer di-suspend bisa dimatikan sesudahnya.
 - Pada kartu NVIDIA, program yang mengizinkan interupsi untuk dirinya sendiri, tanpa memilih gilirannya, bisa mendapat pengaturan itu dua kali. Dalam pengujian dengan program yang memilih keduanya, versi sebelumnya membuat program semacam itu macet ketika ditutup.
 
-## Penafian
-
-Tujuan flow-gpusched adalah kinerja yang lebih tinggi melalui perangkat lunak yang lebih baik ketika perangkat kerasnya terbatas. Memori, penyimpanan, dan kartu grafis mahal harganya, dan tidak semua orang bisa membeli komputer yang lebih baik untuk memainkan game dengan lancar.
-
-Bagian ini terutama ditujukan kepada para pengembang game dan perangkat lunak anti-cheat. Layer untuk memori video dimuat ke dalam game, dengan cara yang sama seperti MangoHud dan layer Vulkan lainnya. Layer melihat berapa banyak memori grafis yang dialokasikan sebuah game dan bagian mana yang dipakai kartu, dan meminta driver mempertahankannya di memori video.
-
-- Layer tidak membaca atau mengubah isi memori sebuah game, berkasnya, atau lalu lintas jaringannya.
-- Layer tidak mengubah apa yang digambar sebuah game, dan tidak memberi pemain informasi maupun keunggulan atas pemain lain.
-- Layer tidak bersembunyi. Namanya `VK_LAYER_FLOW_vram`, dan seluruh kode sumbernya ada di repositori ini.
-
-Apakah sebuah game menerima layer Vulkan ditentukan oleh pengembangnya. Pemain yang ragu bisa [mematikan layer](#mematikan-flow) untuk sebuah game. Pengembang yang memiliki pertanyaan atau kekhawatiran dipersilakan [membuka issue](https://github.com/galpt/flow-gpusched/issues/new/choose).
-
 ## Lihat juga
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), penjadwal CPU asal flow
 - [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag), flow sebagai penjadwal CPU sebuah router
 - [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f), flow untuk CPU dan chip grafis sebuah ponsel
-- [Multi-gen LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html) di dokumentasi Linux
 - [Kode sumber modul kernel GPU NVIDIA yang terbuka untuk Linux](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - [Penjadwal GPU DRM](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler) di dokumentasi Linux
 
@@ -369,11 +299,11 @@ Apakah sebuah game menerima layer Vulkan ditentukan oleh pengembangnya. Pemain y
 Proyek ini didistribusikan di bawah dua lisensi, masing-masing untuk bagiannya sendiri:
 
 - Kode flow dan semua hal lain di repositori ini berada di bawah GNU General Public License, hanya versi 2 ([LICENSE-GPL](LICENSE-GPL)).
-- Baris-baris driver NVIDIA di dalam patch, serta berkas dan baris penjadwal GPU milik Linux, berada di bawah Lisensi MIT ([LICENSE-MIT](LICENSE-MIT)). Begitu pula header Vulkan di `vram/include`.
+- Baris-baris driver NVIDIA di dalam patch, serta berkas dan baris penjadwal GPU milik Linux, berada di bawah Lisensi MIT ([LICENSE-MIT](LICENSE-MIT)).
 
 Pengenal lisensi [SPDX](https://spdx.dev) untuk patch ini adalah `GPL-2.0-only AND MIT`. Driver atau penjadwal yang dibangun dengan flow berisi kedua bagian itu, dan harus diteruskan di bawah GPL. Lihat [COPYRIGHT.md](COPYRIGHT.md) untuk rinciannya.
 
-GPL adalah lisensi [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), yang menjadi asal kode flow. Kode untuk memori video berasal dari multi-gen LRU milik Linux, yang berada di bawah lisensi yang sama. Bentuk skor kekritisan latensinya sama dengan yang ada di [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
+GPL adalah lisensi [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19), yang menjadi asal kode flow. Bentuk skor kekritisan latensinya sama dengan yang ada di [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd).
 
 Kontribusi diterima di bawah lisensi yang sama dengan bagian yang diubahnya. Lihat [CONTRIBUTING.md](CONTRIBUTING.md) untuk cara berkontribusi.
 

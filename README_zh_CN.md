@@ -14,8 +14,6 @@
 
 每个程序都会按其延迟关键程度得到一个评分。绘制时间短而频繁的程序，例如桌面、视频播放器或轻量游戏，会比让显卡持续繁忙的程序更快轮到。
 
-在 NVIDIA 显卡上，flow 还管理显存。当游戏需要的显存超过显卡所拥有的容量时，flow 会把游戏正在使用的内容留在显存中，并把未使用的内容移到计算机的内存中。它按照 Linux 的[多代 LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)（MGLRU）的逻辑作出决定。见[显存](#显存)。
-
 > [!NOTE]
 > 这些补丁在一台笔记本电脑的**两块显卡**上测试过，即 GeForce RTX 3050 Laptop GPU 和 AMD Radeon 680M。测试内容见[验证](#验证)。
 
@@ -32,14 +30,13 @@
   - [驱动更新](#驱动更新)
   - [内核更新](#内核更新)
   - [关闭 flow](#关闭-flow)
+  - [带有显存管理的测试版本](#带有显存管理的测试版本)
 - [设计](#设计)
   - [NVIDIA 驱动](#nvidia-驱动)
-  - [显存](#显存)
   - [Linux 的 GPU 调度器](#linux-的-gpu-调度器)
   - [内核如何被打上补丁](#内核如何被打上补丁)
 - [验证](#验证)
 - [局限](#局限)
-- [声明](#声明)
 - [参见](#参见)
 - [许可证](#许可证)
 
@@ -66,17 +63,6 @@ AMD Radeon 680M，Linux 7.3.9：
 
 这一改善是有代价的：在轻量程序更快得到画面的同时，繁重程序的总绘制量减少了。在 AMD 芯片上，与轻量程序同时运行时，每幅画面 12 毫秒的程序每秒绘制 44 幅，而不是 50 幅。
 
-下表显示一个行为类似游戏的程序每秒绘制的画面数，测试使用的是具有 4 GB 显存的 NVIDIA 显卡。该程序从一个地点移动到另一个地点，在每个地点使用其内存的不同部分。
-
-| 程序的内存 | 同时使用的部分 | 上限 | flow | 默认 |
-|---|---|---|---|---|
-| 4.6 GB | 1.3 GB | 每秒 120 幅 | 104 | 58 |
-| 5.2 GB | 2.4 GB | 每秒 60 幅 | 33 | 29 |
-| 4.7 GB | 全部 | 无 | 20 | 21 |
-| 3.0 GB | 全部 | 无 | 52 | 52 |
-
-这种提升同样有代价。在到达新地点后的最初一两秒内，flow 会把那里需要的内容移回显存，部分画面耗时更长。在第一行中，使用 flow 时每分钟有 86 幅画面耗时超过 25 毫秒，不使用时为 29 幅。在第二行中，使用 flow 时每分钟有 92 幅画面耗时超过 50 毫秒，不使用时则没有。
-
 ## 要求
 
 脚本适用于 x86-64 计算机。项目的两个部分各有自己的要求，可以只使用其中一个。
@@ -93,12 +79,6 @@ AMD Radeon 680M，Linux 7.3.9：
 | Ubuntu 24.04 和 26.04 | `nvidia-dkms-620-open` |
 
 CachyOS 还为其内核提供已经编译好的驱动，例如软件包 `linux-cachyos-nvidia-open`。Arch Linux 的 `nvidia-open` 软件包也属于这一类。flow 无法添加到这些驱动中。因此，脚本会用 `nvidia-open-dkms` 替换它们，由该软件包在计算机上编译同一版本的驱动，并安装内核的头文件。脚本在替换之前会先询问，如果出现失败，会恢复预编译的驱动。不支持 Debian 13，因为其驱动版本较旧。
-
-显存管理随 NVIDIA 部分一起提供，其要求比该部分的其余内容更多：
-
-- GeForce RTX 30 系列或更新的显卡，因为较旧的显卡不会告知 flow 它们使用了哪些内存。在这些显卡上，flow 只负责调度。
-- 使用 Vulkan 并允许驱动移动其内存的 64 位游戏。这包括通过 DXVK 或 VKD3D-Proton 运行的 Windows 游戏，例如在 Proton 中运行的游戏。
-- C 编译器和 `make`，驱动软件包同样需要它们
 
 对于 Linux 的 GPU 调度器：
 
@@ -136,10 +116,9 @@ sudo ./flow-gpusched.sh install
 
 ```
 == NVIDIA driver ==
-Running driver:    620.85.02, with flow 5.3.19-r3, turned on
+Running driver:    620.85.02, with flow 5.3.19-r2, turned on
 Installed driver:  620.85.02, built by DKMS
-  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r3
-Video memory:      managed by the layer of flow 5.3.19-r3
+  Linux 7.3.9-1.1-devario-dev: with flow 5.3.19-r2
 Flow is installed and running.
 
 == GPU scheduler of Linux ==
@@ -210,11 +189,16 @@ echo 'options nvidia NVreg_RegistryDwords="RMFlowSched=0"' | sudo tee /etc/modpr
 
 如果计算机的 initramfs 包含 NVIDIA 驱动，之后必须重新生成 initramfs。删除该文件即可重新开启 flow。如果发行版自己设置了 `NVreg_RegistryDwords`，则需要把该设置加到其设置中，并以分号分隔。
 
-使用环境变量 `DISABLE_FLOW_VRAM=1` 可以为单个程序关闭显存管理。在 Steam 中，游戏的启动选项应写为：
+### 带有显存管理的测试版本
+
+[`smarter-vram-management`](https://github.com/galpt/flow-gpusched/blob/smarter-vram-management/README_zh_CN.md) 分支还管理 NVIDIA 显卡的显存，适用于所需显存超过显卡容量的游戏。它尚未并入主分支，因为目前只用一款游戏测量过，而且提升很小。该分支的 README 说明了其工作原理和测量结果。
 
 ```sh
-DISABLE_FLOW_VRAM=1 %command%
+git switch smarter-vram-management
+sudo ./flow-gpusched.sh install
 ```
+
+用同样的方法和 `git switch main` 即可返回。每次更改都在计算机下次重启后生效。
 
 ## 设计
 
@@ -231,40 +215,6 @@ DISABLE_FLOW_VRAM=1 %command%
 如果程序自行为其组选择了设置，flow 不会更改该组。
 
 如果计算机在某个程序的画面绘制到一半被中断时挂起，显卡会终止该程序。使用原版驱动时，如果程序自行请求这种中断，也会发生同样的情况。因此，在挂起之前，flow 会等待显卡完成已提交的画面，最多等待一秒。
-
-### 显存
-
-显存用满时，原版驱动会把游戏新分配的内存放到计算机的内存中，并一直留在那里。显卡要通过慢得多的 PCI Express 总线读取它，即使显存中占满了游戏并不使用的内容。
-
-在这里，flow 由两部分组成：
-
-- **驱动**让显卡统计它使用了哪些内存，并在 `/proc/driver/nvidia/gpus/*/flow_memory` 中向每个程序提供结果。程序在其中只能看到自己的内存。驱动移动内存所需的时间也更短，并让移回的内存保持与之前相同的页面类型（page kind）。如果不这样做，读取速度最多会慢六倍。
-- **层**是 Vulkan 加载到每个程序中的一个库，与 MangoHud 的方式相同。它大约每 0.6 秒读取一次驱动的列表，决定哪些内容应当位于显存中，并通过 `VK_EXT_pageable_device_local_memory` 的优先级向驱动提出请求。在不使用该扩展的程序中、在其他显卡上以及使用其他驱动时，它不执行任何操作。
-
-决策逻辑与 Linux 7.3 中的 MGLRU 相同。内存按最后一次使用的时间分为最多四代，最旧的一代最先移出。层级、PID 控制器以及到再次使用为止的距离，会保护那些很快又要移回的内容。最近一秒内使用过的内存绝不会移出。
-
-显存与 MGLRU 所针对的内存不同，因此 flow 在以下方面与其不同：
-
-| | MGLRU | flow |
-|---|---|---|
-| 单位 | 4 KB 页面或更大的 folio | 游戏的整块分配，按 64 KB 页面计数 |
-| 使用情况的来源 | 页表 | 显卡的访问计数器，以 2 MB 为单位 |
-| 视为已使用的内存 | 任何访问都算 | 最近一秒内使用了分配的四分之一以上 |
-| 类型 | 匿名页和文件页 | 显卡写入的内容（例如渲染目标）和加载的内容（例如纹理） |
-| 已使用内存的相邻部分 | 一并查看 | 不查看 |
-| 分组 | 每个内存 cgroup 一组 | 每个游戏一组 |
-| 老化 | 内存不足时，或按请求进行 | 每 1.2 秒一次 |
-| 所有内存都在使用时 | 终止一个程序 | 不移动任何内容 |
-| 移出 | 由内核自己完成 | 由驱动完成，flow 只能提出请求 |
-
-MGLRU 中完全没有的内容，源于上表的最后一点以及移动所需的时间：
-
-- 每次移动一块分配，之后有一段停顿，同时处于移动中的内容最多为 256 MB。较小的分配优先。
-- 移回的分配至少停留 3 秒，每次再度移回时停留更久。
-- 驱动没有移走的分配会在 30 秒内保持不动，每次再度发生时时间更长。
-- 保留游戏选择的优先级。优先级较高的内存绝不会为优先级较低的内存让位。
-- 显存中有 96 MB 保持空闲，供驱动自身使用。
-- CPU 可以写入的内存，或由多个程序共用的内存，不会被移动。
 
 ### Linux 的 GPU 调度器
 
@@ -283,9 +233,7 @@ MGLRU 中完全没有的内容，源于上表的最后一点以及移动所需�
 
 ### 内核如何被打上补丁
 
-`patches/nvidia` 中为每个受支持的驱动版本提供一个补丁。在这些补丁中，flow 位于自己的文件中：`flow_calc.h` 包含公式，`flow_policy.c` 负责决策，`kernel_graphics_flow.c` 负责与驱动的连接。对于显存，`flow_counter.c` 读取访问计数器，`flow_memory.c` 维护列表，`nv-flow-pages.c` 为移动预备内存。
-
-`vram` 中是层。MGLRU 位于 `flow_lru.c`，其中的函数与原版同名，`flow_vram.c` 决定移动哪些内容，`layer.c` 负责与 Vulkan 的连接。脚本会编译它，并将其放入 `/usr/local/lib/flow-gpusched`。文件 `/etc/vulkan/implicit_layer.d/flow_vram.json` 把它告知 Vulkan。
+`patches/nvidia` 中为每个受支持的驱动版本提供一个补丁。在这些补丁中，flow 位于自己的文件中：`flow_calc.h` 包含公式，`flow_policy.c` 负责决策，`kernel_graphics_flow.c` 负责与驱动的连接。
 
 `patches/nvidia/fixes` 中是针对驱动自身错误的修复，NVIDIA 尚未发布这些修复。这些错误多发生在游戏中以及显存快要用满时，使用多种显卡的用户已[向 NVIDIA 报告](https://github.com/NVIDIA/open-gpu-kernel-modules/issues/1540)。对于 620.85.02，共有四个修复：
 
@@ -327,40 +275,22 @@ Linux 的 GPU 调度器还在带有模拟显卡的虚拟机中测试过。内核
 
 Linux 的 GPU 调度器带有 flow 5.3.19-r2 时，在每幅画面分别为 4、12 和 100 毫秒的程序使 AMD 芯片满负荷运行的情况下，笔记本电脑四次测试均正常挂起并唤醒。这些程序随后继续运行，等待时间保持不变。使用上一个版本 5.3.19-r1 时，笔记本电脑在同样的测试中未能唤醒，无论是使用 flow，还是使用打过补丁的调度器的默认策略 `gpu_sched.sched_policy=1`。尚未以这种方式测试未打补丁的调度器。在虚拟机中，没有这项更改时，有作业在模拟显卡关闭后到达显卡，有这项更改时则没有。
 
-显存管理在 GeForce RTX 3050 Laptop GPU 上检查过，使用了比较部分最后一个表格中的程序，以及游戏 inZOI。测试时另一个程序占用了一部分显存，使游戏无法完全放入。在四分钟内，使用发布前不久的测试版本时，游戏使用 flow 时每秒绘制 44.0 幅画面，不使用时为 42.9 幅；耗时超过 60 毫秒的画面，使用 flow 时有 7 幅，不使用时有 1 幅。inZOI 始终在使用其大部分内存，因此 flow 可移动的内容很少。层也在 Steam Linux Runtime 3 和 4 的容器中成功加载，Proton 在这些容器中运行游戏。层还在没有显卡的计算机上通过了游戏模拟，其间移动会随机失败。
-
 休眠到磁盘、装有多块 NVIDIA 显卡的计算机、使用 CUDA 进行计算的程序，以及 `amdgpu` 以外的驱动尚未测试。
 
 ## 局限
 
 - 这些补丁只在两块显卡上使用过。
-- 只有当游戏拥有其未使用的内存时，显存管理才有帮助。如果游戏同时使用的内容超过显存所能容纳的量，flow 则没有帮助，游戏可能比没有 flow 时略慢。
-- 在游戏中更换地点之后，部分画面耗时更长，如[比较](#与默认行为的比较)部分所示。
-- 不管理 32 位游戏、使用 OpenGL 的游戏以及通过 Flatpak 安装的程序的显存。
 - `patches/nvidia/fixes` 中的修复涵盖了上述错误的已知原因。仍可能存在其他原因。附上内核日志的 issue 有助于找到它们。
 - 在 AMD 显卡繁忙时挂起计算机，仅在一台笔记本电脑上测试过。在没有 flow 或使用 5.3.19-r1 的情况下，挂起之前关闭游戏和其他绘制量大的程序更为安全。
 - 对于显卡不会中断的绘制步骤，flow 无法将其缩短。对于 Linux 的 GPU 调度器，这样的步骤是一整个作业。因此，在有繁重的程序同时运行时，轻量程序的画面仍可能迟到。
 - 在 NVIDIA 显卡上，如果计算机挂起时某个程序还有超过一秒的工作在等待，该程序之后可能会被终止。
 - 在 NVIDIA 显卡上，如果程序自行允许中断，但没有选择如何轮流，该设置可能会被应用两次。在对同时选择了两者的程序进行的测试中，较早的版本曾使这类程序在关闭时卡住。
 
-## 声明
-
-flow-gpusched 的目标是在硬件有限时，通过更好的软件获得更高的性能。内存、存储设备和显卡价格昂贵，并非每个人都能为了流畅地玩游戏而购买更好的计算机。
-
-本节主要面向游戏和反作弊软件的开发者。用于显存的层会加载到游戏中，方式与 MangoHud 和其他 Vulkan 层相同。它查看游戏分配了多少显卡内存以及显卡使用了其中哪些部分，并请求驱动把这些部分保留在显存中。
-
-- 它不读取也不更改游戏内存的内容、游戏的文件或网络流量。
-- 它不改变游戏绘制的内容，也不向玩家提供任何信息或相对于他人的优势。
-- 它不隐藏自己。它的名称是 `VK_LAYER_FLOW_vram`，其全部源代码都在本仓库中。
-
-游戏是否接受 Vulkan 层由其开发者决定。不确定的玩家可以为某个游戏[关闭该层](#关闭-flow)。欢迎有疑问或顾虑的开发者[提交 issue](https://github.com/galpt/flow-gpusched/issues/new/choose)。
-
 ## 参见
 
 - [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19)，flow 所源自的 CPU 调度器
 - [flow-cpusched-mi4ag](https://github.com/galpt/flow-cpusched-mi4ag)，将 flow 用作一台路由器的 CPU 调度器
 - [ultra-kernel-reno5f](https://github.com/galpt/ultra-kernel-reno5f)，将 flow 用于一部手机的 CPU 和图形芯片
-- Linux 文档中的[多代 LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)
 - [NVIDIA Linux 开源 GPU 内核模块源代码](https://github.com/NVIDIA/open-gpu-kernel-modules)
 - Linux 文档中的 [DRM GPU 调度器](https://docs.kernel.org/gpu/drm-mm.html#gpu-scheduler)
 
@@ -369,11 +299,11 @@ flow-gpusched 的目标是在硬件有限时，通过更好的软件获得更高
 本项目依据两个许可证分发，各自适用于自己的部分：
 
 - flow 的代码以及本仓库中的其他所有内容适用 GNU 通用公共许可证第 2 版（仅此版本）（[LICENSE-GPL](LICENSE-GPL)）。
-- 补丁中来自 NVIDIA 驱动的代码行，以及 Linux 的 GPU 调度器的文件和代码行，适用 MIT 许可证（[LICENSE-MIT](LICENSE-MIT)）。`vram/include` 中的 Vulkan 头文件也是如此。
+- 补丁中来自 NVIDIA 驱动的代码行，以及 Linux 的 GPU 调度器的文件和代码行，适用 MIT 许可证（[LICENSE-MIT](LICENSE-MIT)）。
 
 补丁的 [SPDX](https://spdx.dev) 许可证标识符为 `GPL-2.0-only AND MIT`。带有 flow 的驱动或调度器包含这两部分，必须依据 GPL 再分发。详情见 [COPYRIGHT.md](COPYRIGHT.md)。
 
-GPL 是 [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 的许可证，flow 的代码源自 scx_flow。用于显存的代码源自 Linux 的多代 LRU，它适用同一许可证。延迟关键程度评分的形式与 [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd) 中的相同。
+GPL 是 [scx_flow](https://github.com/galpt/scx_flow_new/tree/archive/5.3.19) 的许可证，flow 的代码源自 scx_flow。延迟关键程度评分的形式与 [scx_lavd](https://github.com/sched-ext/scx/tree/main/scheds/rust/scx_lavd) 中的相同。
 
 贡献的内容按照其所更改部分的许可证接受。参与贡献的方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
