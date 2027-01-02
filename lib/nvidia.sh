@@ -75,7 +75,7 @@ patch_file() {
 }
 
 # Fixes for errors of the driver itself, which NVIDIA has not released yet, in order
-fixes_files() { compgen -G "$PATCHES/fixes/$DRIVER_VERSION/*.patch"; }
+fixes_files() { compgen -G "$PATCHES/fixes/$DRIVER_VERSION/*.patch" | sort; }
 
 supported_versions() {
     local file
@@ -139,7 +139,7 @@ rebuild_all() {
     local kernel failed=0
     for kernel in "${KERNELS[@]}"; do
         say "Building the driver for Linux $kernel. This can take a few minutes."
-        if ! backend rebuild "$kernel" </dev/null >"$WORK/rebuild.log" 2>&1; then
+        if ! backend rebuild "$kernel" </dev/null >"$WORK/rebuild.log" 2>&1 9>&-; then
             tail -n 20 "$WORK/rebuild.log" >&2
             warn "The driver could not be built for Linux $kernel."
             failed=1

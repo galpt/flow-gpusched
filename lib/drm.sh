@@ -93,8 +93,8 @@ drm_build() {
     local package=$DRM_PACKAGE/$(drm_package_version) kernel log=$DRM_STATE/$(drm_package_version)/build/make.log
     for kernel in "${DRM_KERNELS[@]}"; do
         say "Building the GPU scheduler for Linux $kernel."
-        if ! dkms build --force "$package" -k "$kernel" </dev/null >"$1/build.log" 2>&1 ||
-            ! dkms install --force "$package" -k "$kernel" </dev/null >>"$1/build.log" 2>&1; then
+        if ! dkms build --force "$package" -k "$kernel" </dev/null >"$1/build.log" 2>&1 9>&- ||
+            ! dkms install --force "$package" -k "$kernel" </dev/null >>"$1/build.log" 2>&1 9>&-; then
             tail -n 20 "$1/build.log" >&2
             [[ ! -f $log ]] || tail -n 20 "$log" >&2
             warn "The GPU scheduler could not be built for Linux $kernel."
@@ -109,7 +109,7 @@ drm_install() {
     drm_write_package "$1/package" || { warn "The source could not be prepared."; return 1; }
     drm_uninstall || return 1
     if cp -r "$1/package" "$DRM_TREE-$version" && chown -R root:root "$DRM_TREE-$version" &&
-        dkms add "$DRM_PACKAGE/$version" >/dev/null && drm_build "$1" && [[ $(drm_state) == complete ]]; then
+        dkms add "$DRM_PACKAGE/$version" >/dev/null 9>&- && drm_build "$1" && [[ $(drm_state) == complete ]]; then
         return 0
     fi
     drm_uninstall
@@ -120,7 +120,7 @@ drm_install() {
 drm_uninstall() {
     local version kernel failed=0
     while read -r version; do
-        dkms remove "$DRM_PACKAGE/$version" --all >/dev/null 2>&1
+        dkms remove "$DRM_PACKAGE/$version" --all >/dev/null 2>&1 9>&-
         rm -rf "${DRM_TREE:?}-$version"
     done < <(drm_versions)
 

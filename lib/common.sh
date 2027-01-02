@@ -30,10 +30,11 @@ need_root() {
     [[ $EUID -eq 0 ]] || die "This needs root. Please run: sudo ./flow-gpusched.sh $1"
 }
 
-# Programs that DKMS starts can keep the lock for a few seconds after the end.
+# The lock is not passed on to programs that build or install something, with 9>&-. After
+# an interruption, DKMS leaves one behind that never ends, and it would keep the lock.
 only_one_at_a_time() {
     exec 9>/run/flow-gpusched.lock
-    flock --wait 5 9 || die "flow-gpusched.sh is already running."
+    flock --nonblock 9 || die "flow-gpusched.sh is already running."
 }
 
 make_work_directory() {
@@ -91,7 +92,7 @@ refresh_initramfs() {
         return
     fi
     say "Building the initramfs again."
-    "${command[@]}" >/dev/null || warn "${command[*]} reported a problem. Please check it before you restart."
+    "${command[@]}" >/dev/null 9>&- || warn "${command[*]} reported a problem. Please check it before you restart."
 }
 
 # The kernels that have a module as a file, whoever built it
